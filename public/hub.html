@@ -130,6 +130,19 @@ h2 .seg{margin-left:auto}
 .rq .ans{margin:6px 0 0 14px;padding-left:10px;border-left:2px solid var(--line)}
 .rq .ansbox{margin-top:8px}
 .rq .ansbox textarea{min-height:52px}
+.attach{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+.attach-btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:6px 12px;min-height:36px;font-size:13px;color:var(--ink);cursor:pointer}
+.attach-btn:hover{background:var(--chip)}
+.attach-btn svg{width:16px;height:16px}
+.attach-btn input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.thumb{position:relative;width:64px;height:64px;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:var(--chip)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb button{position:absolute;top:2px;right:2px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font-size:14px;line-height:22px;padding:0}
+.sheet-card.drop{outline:2px dashed var(--accent);outline-offset:-6px}
+.rq .imgs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.rq .imgs a{display:block;width:56px;height:56px;border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+.rq .imgs img{width:100%;height:100%;object-fit:cover;display:block}
+.rq .imgnote{font-size:11.5px;color:var(--muted);margin-top:4px}
 
 /* 今週の使い方 */
 .week{border:1px solid var(--line);border-radius:14px;padding:12px 14px}
@@ -211,8 +224,11 @@ h2 .seg{margin-left:auto}
 <div class="sheet" id="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
   <div class="sheet-card">
     <div class="sheet-head"><b id="sheetTitle">予定の変更を送る</b><button type="button" id="sheetClose" aria-label="閉じる">×</button></div>
-    <p class="sheet-help">変わったことをそのまま書いてください。例：「来週の水曜の5限に授業が増えた」「明日の授業は全部なくなった」「明日の授業のあとご飯に行く」。<span id="reqWhen">送ると Claude が1時間以内に予定表に反映します。</span>分からないところがあれば、ここに質問が出ます。</p>
+    <p class="sheet-help">変わったことをそのまま書いてください。例：「来週の水曜の5限に授業が増えた」「明日の授業は全部なくなった」「明日の授業のあとご飯に行く」。時間割の写真やスクリーンショットも付けられます（パソコンは Ctrl+V、スマホは「画像を付ける」）。<span id="reqWhen">送ると Claude が1時間以内に予定表に反映します。</span>分からないところがあれば、ここに質問が出ます。</p>
     <textarea id="reqText" aria-label="予定の変更" maxlength="500" placeholder="例：来週の水曜の5限に授業が増えた"></textarea>
+    <div class="attach" id="attach">
+      <label class="attach-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>画像を付ける<input type="file" id="reqFile" accept="image/*" multiple></label>
+    </div>
     <div class="sheet-row"><span class="msg" id="reqMsg" aria-live="polite"></span><button type="button" class="primary" id="reqSend">送る</button></div>
     <div class="reqs" id="reqList"></div>
   </div>
@@ -482,6 +498,7 @@ function renderReqs(){
   const kids = (id) => mine.filter((r) => r.replyTo===id).sort((a,b) => a.at-b.at);
   const item = (r) => { const open = r.status==='question' && !mine.some((x) => x.replyTo===r.id); const st = r.status==='question' && !open ? ['wait','答えました'] : (ST[r.status] || ST.new);
     let h = '<div class="t">'+esc(r.text)+'</div><div class="meta"><span>'+esc(whenReq(r.at))+'</span><span class="chip '+st[0]+'">'+st[1]+'</span></div>';
+    if (r.images) { if (r.imagesKept) { h += '<div class="imgs">'; for (let i = 0; i < r.imagesKept; i++) { const u = imgUrl(r.id, i); h += '<a href="'+esc(u)+'" target="_blank" rel="noopener"><img src="'+esc(u)+'" alt="添付画像'+(i+1)+'" loading="lazy"></a>'; } h += '</div>'; } else h += '<div class="imgnote">画像'+r.images+'枚（もう表示できません）</div>'; }
     if (r.reply) h += '<div class="rep">'+esc(r.reply)+'</div>';
     if (open) h += '<div class="ansbox"><textarea data-ans="'+esc(r.id)+'" maxlength="500" placeholder="ここに答えを書く"></textarea><div class="sheet-row"><span class="msg" data-ansmsg="'+esc(r.id)+'"></span><button type="button" class="primary" data-ansbtn="'+esc(r.id)+'">答える</button></div></div>';
     return h; };
@@ -492,21 +509,68 @@ function renderReqs(){
     sendReq(ta.value, id, b, msg, () => { ta.value = ''; }); });
 }
 async function pollReqs(){ try { const d = await get('/api/sched-requests'); reqs = d.requests || []; autoFire = !!d.autoFire; renderReqs(); } catch (e) {} }
-async function sendReq(text, replyTo, btn, msg, done){
-  text = String(text || '').trim();
-  if (!text) { msg.className = 'msg err'; msg.textContent = '何か書いてから送ってください。'; return; }
-  btn.disabled = true; msg.className = 'msg'; msg.textContent = '送っています…';
+async function sendReq(text, replyTo, btn, msg, done, imgs){
+  text = String(text || '').trim(); imgs = imgs || [];
+  if (!text && !imgs.length) { msg.className = 'msg err'; msg.textContent = '何か書くか、画像を付けてから送ってください。'; return; }
+  btn.disabled = true; msg.className = 'msg'; msg.textContent = imgs.length ? '画像と一緒に送っています…' : '送っています…';
   try {
     const u = new URL('/api/sched-requests', location.origin); if (TOKEN) u.searchParams.set('token', TOKEN);
-    const r = await fetch(u.toString(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ person: who, text, replyTo: replyTo || null }) });
+    const r = await fetch(u.toString(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ person: who, text, replyTo: replyTo || null, images: imgs }) });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.error === 'too-many' ? 'まだ反映していないお願いが多すぎます。少し待ってから送ってください。' : '送れませんでした（'+(d.error || r.status)+'）。');
+    if (!r.ok) throw new Error(/^image/.test(d.error || '') ? '画像を送れませんでした。枚数を減らすか、別の画像で試してください。' : d.error === 'too-many' ? 'まだ反映していないお願いが多すぎます。少し待ってから送ってください。' : '送れませんでした（'+(d.error || r.status)+'）。');
     if (done) done();
     msg.textContent = d.autoFire ? '送りました。数分で反映します。' : '送りました。1時間以内に反映します。';
     await pollReqs();
   } catch (e) { msg.className = 'msg err'; msg.textContent = e.message || '送れませんでした。'; }
   btn.disabled = false;
 }
+/* 添付画像：Ctrl+V・ドラッグ・「画像を付ける」で4枚まで。送る前に長い辺2000pxまで縮めて JPEG にする */
+let pending = []; // [{url}] (data:URL)
+const imgUrl = (id, n) => { const u = new URL('/api/sched-image/'+id+'/'+n, location.origin); if (TOKEN) u.searchParams.set('token', TOKEN); return u.toString(); };
+function renderAttach(){
+  const box = $('attach'); box.querySelectorAll('.thumb').forEach((x) => x.remove());
+  pending.forEach((p, i) => { const d = document.createElement('div'); d.className = 'thumb';
+    const im = document.createElement('img'); im.src = p.url; im.alt = '添付する画像'+(i+1);
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = '×'; b.setAttribute('aria-label', '画像'+(i+1)+'を外す');
+    b.onclick = () => { pending.splice(i, 1); renderAttach(); };
+    d.append(im, b); box.append(d); });
+}
+function shrink(file){
+  return new Promise((ok, ng) => {
+    const u = URL.createObjectURL(file); const im = new Image();
+    im.onload = () => { URL.revokeObjectURL(u);
+      const k = Math.min(1, 2000 / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.naturalWidth*k)); c.height = Math.max(1, Math.round(im.naturalHeight*k));
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+      let q = 0.88, url = c.toDataURL('image/jpeg', q);
+      while (url.length > 3.6e6 && q > 0.4) { q -= 0.12; url = c.toDataURL('image/jpeg', q); }
+      ok(url); };
+    im.onerror = () => { URL.revokeObjectURL(u); ng(new Error('この画像は読み込めませんでした。')); };
+    im.src = u; });
+}
+async function addFiles(files){
+  const list = Array.from(files || []).filter((f) => f && /^image\//.test(f.type));
+  if (!list.length) return false;
+  const msg = $('reqMsg');
+  for (const f of list) {
+    if (pending.length >= 4) { msg.className = 'msg err'; msg.textContent = '画像は4枚までです。'; break; }
+    try { pending.push({ url: await shrink(f) }); msg.className = 'msg'; msg.textContent = ''; }
+    catch (e) { msg.className = 'msg err'; msg.textContent = e.message; }
+  }
+  renderAttach();
+  return true;
+}
+$('reqFile').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+$('sheet').addEventListener('paste', (e) => {
+  const items = Array.from((e.clipboardData && e.clipboardData.items) || []).filter((it) => it.kind === 'file' && /^image\//.test(it.type));
+  if (!items.length) return;
+  e.preventDefault(); addFiles(items.map((it) => it.getAsFile()));
+});
+const card = document.querySelector('#sheet .sheet-card');
+card.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); card.classList.add('drop'); } });
+card.addEventListener('dragleave', (e) => { if (e.target === card) card.classList.remove('drop'); });
+card.addEventListener('drop', (e) => { card.classList.remove('drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files); } });
+
 let lastFocus = null;
 function openSheet(){ lastFocus = document.activeElement; $('sheet').hidden = false; $('reqMsg').textContent = ''; renderReqs(); pollReqs(); setTimeout(() => $('reqText').focus(), 0); }
 function closeSheet(){ $('sheet').hidden = true; if (lastFocus) lastFocus.focus(); }
@@ -514,7 +578,7 @@ $('pen').onclick = openSheet;
 $('sheetClose').onclick = closeSheet;
 $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) closeSheet(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet(); });
-$('reqSend').onclick = () => sendReq($('reqText').value, null, $('reqSend'), $('reqMsg'), () => { $('reqText').value = ''; });
+$('reqSend').onclick = () => sendReq($('reqText').value, null, $('reqSend'), $('reqMsg'), () => { $('reqText').value = ''; pending = []; renderAttach(); }, pending.map((p) => p.url));
 
 document.querySelectorAll('[data-tz]').forEach((b) => b.onclick = () => { tz = b.dataset.tz; store.set('hub-tz', tz); start = null; renderAll(); scrollToNow(); });
 document.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => { n = +b.dataset.n; store.set('hub-n', n); start = null; renderCal(); });
