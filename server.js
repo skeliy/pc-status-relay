@@ -55,6 +55,7 @@ const rooms = require('./rooms');
 const companions = require('./companions');
 const backup = require('./backup');
 const schedreq = require('./schedreq');
+const recap = require('./recap');
 
 const PORT = process.env.PORT || 3000;
 const WRITE_TOKEN = process.env.WRITE_TOKEN || '';
@@ -780,6 +781,10 @@ const server = http.createServer((req, res) => {
     fs.readFile(path.join(__dirname, 'public', name), 'utf8', (err, html) => (err ? sendPlain(r, 500, 'not found') : sendHtml(r, 200, html)));
   // 予定の変更のお願い(ハブのペン)と、Claude からの返事(schedreq.js)
   if (schedreq.handle(req, res, parsedUrl, { sendJson, readJsonBody, isViewAuthorized, getSchedule: () => ({ schedule: scheduleData, updatedAt: scheduleAt || null }) })) {
+    return;
+  }
+  // 月ごとの再生記録(Recap)。ページと読み出しはだれでも、書き込みはブリッジ(WRITE_TOKEN)だけ
+  if (recap.handle(req, res, parsedUrl, { sendJson, sendHtml, sendPlain, readJsonBody, isWriteAuthorized })) {
     return;
   }
   if (backup.handle(req, res, parsedUrl, { sendJson, readJsonBody, isWriteAuthorized })) {

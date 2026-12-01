@@ -453,3 +453,13 @@ Render の中継サーバーは、更新や再起動のたびに覚えていた�
 | agent.pyが `pip install` 後も動かない | `pip install -r requirements.txt` を再実行し、Pythonのバージョン(3.8以上推奨)を確認 |
 | カスタムステータスのページが開けない | `http://127.0.0.1:8787/` のポート番号がconfig.jsonの`local_ui_port`と合っているか、agent.py実行中か確認 |
 | オンラインなのに表示が更新されない | agent.py側のログでPOSTが成功しているか確認。ファイアウォールがoutboundを塞いでいないか確認 |
+
+## 7. Recap(月ごとの再生記録)
+
+`/recap` は、skeliy がブラウザの Apple Music で聴いた記録を月ごとにまとめたページです。URL を知っていればだれでも見られます。
+
+- 元の記録は、skeliy の PC の Apple Music ブリッジ(`D:\scriptss\apple-music-discord-presence\bridge`)にあります。ブリッジの `recap-upload.js` が 15 分ごとに `GET /api/recap/months` で、サーバーが覚えている月と中身の版を確かめ、違う月だけ `POST /api/recap`(`WRITE_TOKEN` が必要)で送り直します。送り先と合言葉は、同じ PC の PC Status エージェントの `config.json` を使います
+- サーバーは再起動で忘れますが、ブリッジが送り直すほか、`backup.js` の控えにも入っています
+- ページに出すもの: 合計の再生時間と先月との比べ、再生回数・曲数・アーティスト数、よく聴いた曲・アーティスト(上位10)・アルバム、はじめて聴いたアーティスト、日ごと・曜日ごと・時間帯ごとの再生時間(2026年12月から記録)
+- 中身: `recap.js`(受け取りと読み出し)、`public/recap.html`(ページ)
+

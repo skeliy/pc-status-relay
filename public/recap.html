@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>skeliy の Recap</title>
+<meta name="description" content="skeliy が Apple Music でよく聴いた曲・アーティスト・時間を、月ごとにまとめたページ">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#ffffff; --card:#f6f7f9; --ink:#1f1f1f; --muted:#6b7177; --line:#e3e6ea; --chip:#eef0f3;
+  --accent:#e0284a; --accent-soft:#fde8ec; --on-accent:#ffffff; --grid:#e8ebef;
+  --font:"Noto Sans JP","Hiragino Sans","Yu Gothic",system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#111317; --card:#1a1d22; --ink:#e8eaed; --muted:#9aa0a6; --line:#2b2f35; --chip:#22262b;
+    --accent:#fa586a; --accent-soft:#3a1d24; --on-accent:#1a0a0e; --grid:#2a2f37;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#111317; --card:#1a1d22; --ink:#e8eaed; --muted:#9aa0a6; --line:#2b2f35; --chip:#22262b;
+  --accent:#fa586a; --accent-soft:#3a1d24; --on-accent:#1a0a0e; --grid:#2a2f37;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+main{max-width:760px;margin:0 auto;padding:28px 16px 64px}
+h1{margin:0;font-size:15px;font-weight:700;letter-spacing:.02em;color:var(--muted)}
+h2{margin:0 0 14px;font-size:13px;font-weight:700;letter-spacing:.06em;color:var(--muted)}
+.months{display:flex;gap:8px;overflow-x:auto;margin:14px -16px 26px;padding:2px 16px 6px;scrollbar-width:none}
+.months::-webkit-scrollbar{display:none}
+.months button{flex:none;min-height:36px;padding:6px 14px;border:0;border-radius:999px;background:var(--chip);color:var(--ink);font:inherit;font-size:14px;font-weight:500;cursor:pointer}
+.months button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent);font-weight:700}
+.months button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.hero{padding:6px 0 30px}
+.hero .label{font-size:14px;font-weight:700;color:var(--accent)}
+.hero .big{margin:4px 0 6px;font-size:clamp(44px,12vw,76px);font-weight:900;line-height:1.05;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.hero .big small{font-size:.42em;font-weight:700;margin:0 .12em 0 .06em;letter-spacing:0}
+.hero .compare{color:var(--muted);font-size:14px}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:22px}
+.fact{padding:14px 12px;border-radius:14px;background:var(--card)}
+.fact b{display:block;font-size:22px;font-weight:900;font-variant-numeric:tabular-nums;line-height:1.2}
+.fact span{font-size:12px;color:var(--muted)}
+
+section{margin-top:40px}
+.top1{display:grid;grid-template-columns:minmax(0,180px) 1fr;gap:18px;align-items:center;padding:16px;border-radius:18px;background:var(--card)}
+.top1 img{width:100%;aspect-ratio:1;border-radius:12px;object-fit:cover;background:var(--chip);display:block}
+.top1.round img{border-radius:50%}
+.top1 .rank{font-size:12px;font-weight:700;color:var(--accent)}
+.top1 .name{font-size:clamp(20px,5vw,28px);font-weight:900;line-height:1.25;overflow-wrap:anywhere}
+.top1 .sub{color:var(--muted);overflow-wrap:anywhere}
+.top1 .stat{margin-top:8px;font-weight:700;font-variant-numeric:tabular-nums}
+
+ol.list{list-style:none;margin:12px 0 0;padding:0}
+ol.list li{display:grid;grid-template-columns:22px 48px minmax(0,1fr) auto;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+ol.list li:last-child{border-bottom:0}
+ol.list .n{color:var(--muted);font-size:13px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+ol.list img{width:48px;height:48px;border-radius:8px;object-fit:cover;background:var(--chip);display:block}
+ol.list.round img{border-radius:50%}
+ol.list .t{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ol.list .s{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ol.list .v{font-size:13px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.noimg{width:48px;height:48px;border-radius:8px;background:var(--chip)}
+
+.albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:14px}
+.albums figure{margin:0}
+.albums img,.albums .noimg{width:100%;height:auto;aspect-ratio:1;border-radius:10px;object-fit:cover;background:var(--chip);display:block}
+.albums figcaption{margin-top:6px;font-size:13px;line-height:1.4}
+.albums figcaption b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.albums figcaption span{color:var(--muted)}
+
+.newartists{display:flex;flex-wrap:wrap;gap:10px}
+.newartists div{display:flex;align-items:center;gap:8px;padding:6px 14px 6px 6px;border-radius:999px;background:var(--card);font-size:14px;font-weight:500;max-width:100%}
+.newartists img,.newartists i{width:30px;height:30px;border-radius:50%;object-fit:cover;background:var(--chip);flex:none}
+.newartists span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.chart{position:relative;padding:16px;border-radius:18px;background:var(--card)}
+.chart .headline{display:flex;flex-wrap:wrap;gap:4px 18px;margin-bottom:10px;font-size:14px}
+.chart .headline b{font-weight:900}
+.chart svg{display:block;width:100%;height:auto;overflow:visible}
+.chart .axis{fill:var(--muted);font-size:10px;font-family:var(--font)}
+.chart .gridline{stroke:var(--grid);stroke-width:1}
+.chart .bar{fill:var(--accent);pointer-events:none}
+.chart .bar.dim{opacity:.35}
+.chart .axis,.chart .gridline{pointer-events:none}
+.chart .hit{fill:transparent;cursor:default}
+.tip{position:absolute;pointer-events:none;padding:6px 10px;border-radius:8px;background:var(--ink);color:var(--bg);font-size:12px;font-weight:500;white-space:nowrap;transform:translate(-50%,-100%);opacity:0;transition:opacity .1s}
+.tip.on{opacity:1}
+details{margin-top:10px;font-size:13px;color:var(--muted)}
+details summary{cursor:pointer}
+details table{margin-top:8px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+details td,details th{padding:2px 14px 2px 0;text-align:left;font-weight:400}
+
+.note{margin-top:48px;font-size:12px;color:var(--muted)}
+.empty{padding:40px 0;color:var(--muted)}
+[hidden]{display:none!important}
+@media (max-width:520px){
+  .top1{grid-template-columns:110px 1fr;gap:14px;padding:14px}
+  .facts{gap:8px}
+  .fact b{font-size:19px}
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>skeliy の Recap</h1>
+  <nav class="months" id="months" aria-label="月を選ぶ"></nav>
+  <div id="content"><p class="empty" id="loading">読み込んでいます…</p></div>
+  <p class="note">ブラウザの Apple Music で聴いた記録です。曲の長さの半分以上を聴いたら1回と数えます。再生時間は、実際に流していた時間だけを数えています。</p>
+</main>
+<script>
+(function () {
+  'use strict';
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const el = (tag, attrs, kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'text') e.textContent = v;
+      else if (k === 'class') e.className = v;
+      else e.setAttribute(k, v);
+    }
+    for (const c of [].concat(kids || [])) if (c) e.appendChild(c);
+    return e;
+  };
+  const SVG = 'http://www.w3.org/2000/svg';
+  const svgEl = (tag, attrs) => {
+    const e = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+    return e;
+  };
+  const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
+
+  function hm(sec) {
+    const m = Math.round((sec || 0) / 60);
+    const h = Math.floor(m / 60);
+    return h ? `${h}時間 ${m % 60}分` : `${m}分`;
+  }
+  function minutes(sec) {
+    return `${Math.round((sec || 0) / 60).toLocaleString('ja-JP')}分`;
+  }
+  function monthLabel(key) {
+    const [y, m] = key.split('-').map(Number);
+    return `${y}年${m}月`;
+  }
+  function art(url, size) {
+    return url ? url.replace(/\/\d+x\d+(bb|cc|sr)?\.(jpg|png|webp)$/, `/${size}x${size}bb.jpg`) : null;
+  }
+  function image(url, size, alt) {
+    if (!url) return el('div', { class: 'noimg', 'aria-hidden': 'true' });
+    return el('img', { src: art(url, size), alt: alt || '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+  }
+
+  const cache = new Map();
+  async function getMonth(key) {
+    if (!cache.has(key)) cache.set(key, fetch(`/api/recap?month=${encodeURIComponent(key)}`).then((r) => (r.ok ? r.json() : null)).then((j) => (j ? j.data : null)));
+    return cache.get(key);
+  }
+
+  let monthList = [];
+  let shown = null;
+  let lastWidth = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(window.__recapResize);
+    window.__recapResize = setTimeout(() => {
+      if (shown && Math.abs(chartWidth() - lastWidth) > 20) show(shown, false);
+    }, 200);
+  });
+
+  async function start() {
+    let list = [];
+    try {
+      list = (await (await fetch('/api/recap/months')).json()).months || [];
+    } catch (e) {}
+    monthList = list.map((m) => m.month).sort().reverse();
+    if (!monthList.length) {
+      $('#content').textContent = '';
+      $('#content').appendChild(el('p', { class: 'empty', text: 'まだ記録がありません。PC のブリッジが動くと、ここに表示されます。' }));
+      return;
+    }
+    const nav = $('#months');
+    for (const key of monthList) {
+      nav.appendChild(el('button', { type: 'button', 'data-month': key, 'aria-pressed': 'false', text: monthLabel(key) }));
+    }
+    nav.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-month]');
+      if (b) show(b.dataset.month, true);
+    });
+    const wanted = new URLSearchParams(location.search).get('month');
+    show(monthList.includes(wanted) ? wanted : monthList[0], false);
+  }
+
+  async function show(key, push) {
+    shown = key;
+    for (const b of document.querySelectorAll('#months button')) b.setAttribute('aria-pressed', String(b.dataset.month === key));
+    const active = $(`#months button[data-month="${key}"]`);
+    if (active) active.scrollIntoView({ block: 'nearest', inline: 'center' });
+    if (push) history.replaceState(null, '', `?month=${key}`);
+    const data = await getMonth(key);
+    const idx = monthList.indexOf(key);
+    const prevKey = monthList[idx + 1] || null;
+    const prev = prevKey ? await getMonth(prevKey) : null;
+    // はじめて聴いたアーティストを調べるため、この月より前の月を全部読む
+    const earlier = await Promise.all(monthList.slice(idx + 1).map(getMonth));
+    if (shown !== key) return; // 読み込み中に別の月が押された
+    render(key, data, prev, earlier.filter(Boolean));
+    lastWidth = chartWidth();
+  }
+
+  function render(key, d, prev, earlier) {
+    const root = $('#content');
+    root.textContent = '';
+    if (!d) {
+      root.appendChild(el('p', { class: 'empty', text: 'この月の記録を読めませんでした。' }));
+      return;
+    }
+    document.title = `skeliy の Recap ${monthLabel(key)}`;
+
+    // ---- 合計 ----
+    const totalMin = Math.round(d.totalSeconds / 60);
+    const h = Math.floor(totalMin / 60);
+    const big = el('div', { class: 'big' });
+    if (h) {
+      big.append(String(h), el('small', { text: '時間' }), String(totalMin % 60), el('small', { text: '分' }));
+    } else {
+      big.append(String(totalMin), el('small', { text: '分' }));
+    }
+    let compare = null;
+    if (prev && prev.totalSeconds > 0) {
+      const diff = (d.totalSeconds - prev.totalSeconds) / prev.totalSeconds;
+      const pct = Math.round(Math.abs(diff) * 100);
+      compare = pct < 1 ? '先月とほぼ同じ' : `先月より ${pct}% ${diff > 0 ? '多い' : '少ない'}(先月 ${hm(prev.totalSeconds)})`;
+    }
+    const facts = el('div', { class: 'facts' }, [
+      el('div', { class: 'fact' }, [el('b', { text: d.totalPlays.toLocaleString('ja-JP') }), el('span', { text: '回 再生' })]),
+      el('div', { class: 'fact' }, [el('b', { text: d.uniqueSongs.toLocaleString('ja-JP') }), el('span', { text: '曲' })]),
+      el('div', { class: 'fact' }, [el('b', { text: d.uniqueArtists.toLocaleString('ja-JP') }), el('span', { text: 'アーティスト' })]),
+    ]);
+    root.appendChild(el('div', { class: 'hero' }, [el('div', { class: 'label', text: `${monthLabel(key)}に聴いた時間` }), big, compare ? el('div', { class: 'compare', text: compare }) : null, facts]));
+
+    // ---- 曲 ----
+    const songs = d.songs || [];
+    if (songs.length) {
+      const s = songs[0];
+      const sec = el('section', {}, [el('h2', { text: 'いちばん聴いた曲' })]);
+      sec.appendChild(
+        el('div', { class: 'top1' }, [
+          image(s.img, 400, ''),
+          el('div', {}, [el('div', { class: 'rank', text: 'No.1' }), el('div', { class: 'name', text: s.t }), el('div', { class: 'sub', text: s.a }), el('div', { class: 'stat', text: `${s.p}回` + (s.s ? ` · ${minutes(s.s)}` : '') })]),
+        ])
+      );
+      sec.appendChild(rankList(songs.slice(1, 10), 2, (x) => [x.t, x.a, `${x.p}回`], false));
+      root.appendChild(sec);
+    }
+
+    // ---- アーティスト ----
+    const artists = d.artists || [];
+    if (artists.length) {
+      const a = artists[0];
+      const sec = el('section', {}, [el('h2', { text: 'いちばん聴いたアーティスト' })]);
+      sec.appendChild(
+        el('div', { class: 'top1 round' }, [
+          image(a.img, 400, ''),
+          el('div', {}, [el('div', { class: 'rank', text: 'No.1' }), el('div', { class: 'name', text: a.n }), el('div', { class: 'stat', text: `${a.p}回 · ${hm(a.s)}` })]),
+        ])
+      );
+      sec.appendChild(rankList(artists.slice(1, 10), 2, (x) => [x.n, hm(x.s), `${x.p}回`], true));
+      root.appendChild(sec);
+    }
+
+    // ---- アルバム ----
+    const albums = (d.albums || []).slice(0, 6);
+    if (albums.length) {
+      const grid = el('div', { class: 'albums' });
+      for (const al of albums) {
+        grid.appendChild(el('figure', {}, [image(al.img, 300, ''), el('figcaption', {}, [el('b', { text: al.t }), el('span', { text: `${al.a} · ${al.p}回` })])]));
+      }
+      root.appendChild(el('section', {}, [el('h2', { text: 'よく聴いたアルバム' }), grid]));
+    }
+
+    // ---- はじめて聴いたアーティスト ----
+    if (earlier.length) {
+      const known = new Set();
+      for (const m of earlier) for (const n of m.artistNames || []) known.add(n);
+      const fresh = artists.filter((x) => !known.has(x.n)).slice(0, 10);
+      if (fresh.length) {
+        const wrap = el('div', { class: 'newartists' });
+        for (const x of fresh) wrap.appendChild(el('div', {}, [x.img ? el('img', { src: art(x.img, 80), alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : el('i'), el('span', { text: x.n })]));
+        root.appendChild(el('section', {}, [el('h2', { text: `${monthLabel(key).replace(/^\d+年/, '')}に はじめて聴いたアーティスト` }), wrap]));
+      }
+    }
+
+    // ---- 日ごと・曜日・時間帯 ----
+    if (d.days) root.appendChild(daysSection(key, d.days));
+    if (d.days) root.appendChild(weekSection(key, d.days));
+    if (d.hours) root.appendChild(hoursSection(d.hours));
+  }
+
+  function rankList(items, from, cols, round) {
+    const ol = el('ol', { class: 'list' + (round ? ' round' : ''), start: String(from) });
+    items.forEach((x, i) => {
+      const [t, s, v] = cols(x);
+      ol.appendChild(el('li', {}, [el('span', { class: 'n', text: String(from + i) }), image(x.img, 120, ''), el('div', {}, [el('div', { class: 't', text: t }), el('div', { class: 's', text: s })]), el('span', { class: 'v', text: v })]));
+    });
+    return ol;
+  }
+
+  // 縦棒のグラフ(1つの系列なので凡例は無し。見出しが何の量かを言う)
+  // 画面の幅に合わせて描く(縮めると目盛りの文字が小さくなりすぎるため)
+  function chartWidth() {
+    return Math.max(260, Math.min(728, ($('#content').clientWidth || 360) - 32));
+  }
+
+  function barChart(values, labels, tipText, opts) {
+    const W = chartWidth(), H = W < 420 ? 150 : 170, L = 34, B = 22, T = 8;
+    const max = Math.max(...values, 1);
+    const stepMin = max > 2 * 3600 ? 3600 : max > 3600 ? 1800 : 600;
+    const top = Math.ceil(max / stepMin) * stepMin;
+    const wrap = el('div', { style: 'position:relative' });
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': opts.aria });
+    for (let g = 0; g <= top; g += stepMin * Math.max(1, Math.round(top / stepMin / 3))) {
+      const y = T + (H - T - B) * (1 - g / top);
+      svg.appendChild(svgEl('line', { x1: L, x2: W, y1: y, y2: y, class: 'gridline' }));
+      const t = svgEl('text', { x: L - 6, y: y + 3, 'text-anchor': 'end', class: 'axis' });
+      t.textContent = g >= 3600 ? `${g / 3600}h` : `${Math.round(g / 60)}m`;
+      svg.appendChild(t);
+    }
+    const n = values.length;
+    const slot = (W - L) / n;
+    // 棒が少ない時は細めにして、間を空ける
+    const bw = Math.max(2, n <= 12 ? Math.min(slot - 2, slot * 0.6) : slot - 2);
+    const tip = el('div', { class: 'tip' });
+    values.forEach((v, i) => {
+      const x = L + i * slot + (slot - bw) / 2;
+      const h = v > 0 ? Math.max(2, (H - T - B) * (v / top)) : 0;
+      const y = H - B - h;
+      const hit = svgEl('rect', { x: L + i * slot, y: T, width: slot, height: H - T - B, class: 'hit', tabindex: '-1' });
+      const r = Math.min(4, bw / 2, h);
+      const bar = svgEl('path', {
+        class: 'bar' + (opts.dim && opts.dim(i) ? ' dim' : ''),
+        d: h ? `M${x},${H - B} V${y + r} Q${x},${y} ${x + r},${y} H${x + bw - r} Q${x + bw},${y} ${x + bw},${y + r} V${H - B} Z` : '',
+      });
+      const showTip = () => {
+        tip.textContent = tipText(i, v);
+        const box = svg.getBoundingClientRect();
+        const scale = box.width / W;
+        tip.style.left = `${(x + bw / 2) * scale}px`;
+        tip.style.top = `${(y - 6) * scale}px`;
+        tip.classList.add('on');
+      };
+      hit.addEventListener('mouseenter', showTip);
+      hit.addEventListener('mouseleave', () => tip.classList.remove('on'));
+      hit.addEventListener('touchstart', showTip, { passive: true });
+      svg.appendChild(hit);
+      svg.appendChild(bar);
+      if (labels[i]) {
+        const t = svgEl('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle', class: 'axis' });
+        t.textContent = labels[i];
+        svg.appendChild(t);
+      }
+    });
+    wrap.append(svg, tip);
+    return wrap;
+  }
+
+  function table(rows) {
+    const t = el('table');
+    for (const [a, b] of rows) t.appendChild(el('tr', {}, [el('td', { text: a }), el('td', { text: b })]));
+    return el('details', {}, [el('summary', { text: '表で見る' }), t]);
+  }
+
+  function daysSection(key, days) {
+    const [y, m] = key.split('-').map(Number);
+    const count = new Date(y, m, 0).getDate();
+    const vals = [];
+    for (let i = 1; i <= count; i++) vals.push(days[String(i).padStart(2, '0')] || 0);
+    const listened = vals.map((v) => v >= 60);
+    let best = 0, run = 0;
+    for (const on of listened) { run = on ? run + 1 : 0; best = Math.max(best, run); }
+    const maxI = vals.indexOf(Math.max(...vals));
+    const active = listened.filter(Boolean).length;
+    const total = vals.reduce((a, b) => a + b, 0);
+    const wd = (i) => WEEK[new Date(y, m - 1, i + 1).getDay()];
+    const headline = el('div', { class: 'headline' }, [
+      el('span', {}, [document.createTextNode('いちばん聴いた日 '), el('b', { text: `${m}月${maxI + 1}日(${wd(maxI)}) ${hm(vals[maxI])}` })]),
+      el('span', {}, [document.createTextNode('連続 '), el('b', { text: `${best}日` })]),
+      el('span', {}, [document.createTextNode('聴いた日の平均 '), el('b', { text: hm(active ? total / active : 0) })]),
+    ]);
+    const every = chartWidth() < 420 ? 10 : 5;
+    const labels = vals.map((_, i) => (i === 0 || (i + 1) % every === 0 ? String(i + 1) : ''));
+    const chart = barChart(vals, labels, (i, v) => `${m}月${i + 1}日(${wd(i)}) ${hm(v)}`, { aria: `${m}月の日ごとの再生時間` });
+    return el('section', {}, [el('h2', { text: '日ごとの再生時間' }), el('div', { class: 'chart' }, [headline, chart, table(vals.map((v, i) => [`${m}月${i + 1}日(${wd(i)})`, hm(v)]))])]);
+  }
+
+  function weekSection(key, days) {
+    const [y, m] = key.split('-').map(Number);
+    const sums = [0, 0, 0, 0, 0, 0, 0];
+    for (const [d, v] of Object.entries(days)) sums[new Date(y, m - 1, Number(d)).getDay()] += v;
+    const order = [1, 2, 3, 4, 5, 6, 0]; // 月曜はじまり
+    const vals = order.map((i) => sums[i]);
+    const best = order[vals.indexOf(Math.max(...vals))];
+    const headline = el('div', { class: 'headline' }, [el('span', {}, [document.createTextNode('いちばん聴く曜日 '), el('b', { text: `${WEEK[best]}曜日` })])]);
+    const chart = barChart(vals, order.map((i) => WEEK[i]), (i, v) => `${WEEK[order[i]]}曜日 ${hm(v)}`, { aria: '曜日ごとの再生時間' });
+    return el('section', {}, [el('h2', { text: '曜日ごとの再生時間' }), el('div', { class: 'chart' }, [headline, chart, table(order.map((i, j) => [`${WEEK[i]}曜日`, hm(vals[j])]))])]);
+  }
+
+  function hoursSection(hours) {
+    const peak = hours.indexOf(Math.max(...hours));
+    const headline = el('div', { class: 'headline' }, [el('span', {}, [document.createTextNode('いちばん聴く時間帯 '), el('b', { text: `${peak}時台` })])]);
+    const labels = hours.map((_, i) => (i % (chartWidth() < 420 ? 6 : 3) === 0 ? String(i) : ''));
+    const chart = barChart(hours, labels, (i, v) => `${i}時台 ${hm(v)}`, { aria: '時間帯ごとの再生時間' });
+    return el('section', {}, [el('h2', { text: '時間帯ごとの再生時間' }), el('div', { class: 'chart' }, [headline, chart, table(hours.map((v, i) => [`${i}時台`, hm(v)]))])]);
+  }
+
+  start();
+})();
+</script>
+</body>
+</html>
