@@ -7,9 +7,10 @@ body { padding: var(--pad); font: 13px/1.35 "Segoe UI", "Yu Gothic UI", "Hiragin
         transition: opacity .22s ease, transform .22s ease; position: relative; overflow: hidden; }
 .card.in { opacity: 1; transform: none; }
 .card.out { opacity: 0; transform: translateX(16px); }
-.voice, .game { display: none; height: 100%; }
+.voice, .game, .invite { display: none; height: 100%; }
 body[data-kind="voice"] .voice { display: block; }
 body[data-kind="game"] .game { display: flex; }
+body[data-kind="invite"] .invite { display: flex; }
 .x { all: unset; position: absolute; top: 8px; right: 9px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 5px;
      color: #b5bac1; font-size: 12px; cursor: pointer; }
 .x:hover { background: rgba(255, 255, 255, .1); color: #fff; }
@@ -36,5 +37,20 @@ body[data-kind="game"] .card { background: #1e252e; border-left: 3px solid #90ba
 .game .playing { font-size: 12px; color: #8f98a0; }
 .game .title { font-size: 13px; font-weight: 600; color: #a4d007; }
 .game .x { top: 50%; transform: translateY(-50%); }
+/* 自分で書いた一言: 「プレイ中」の行は出さず、一言を 2行まで出す */
+body[data-custom="1"] .game .playing { display: none; }
+body[data-custom="1"] .game .title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: #e7f0f9; font-weight: 500; margin-top: 2px; }
+
+/* 招待: ゲームの通知と同じ色と形 */
+body[data-kind="invite"] .card { background: #1e252e; border-left: 3px solid #90ba3c; }
+.invite { align-items: center; gap: 12px; padding: 0 34px 0 12px; }
+.invite .name { font-size: 14px; font-weight: 600; color: #e7f0f9; }
+.invite .playing { font-size: 12px; color: #8f98a0; }
+.invite .btns { display: flex; gap: 6px; margin-top: 7px; }
+.btn { all: unset; padding: 4px 12px; border-radius: 3px; font-size: 12px; font-weight: 600; color: #c6d4df; background: rgba(103, 193, 245, .12); cursor: pointer; }
+.btn:hover { background: rgba(103, 193, 245, .25); color: #fff; }
+.btn.join { background: #5c7e10; color: #d2efa9; }
+.btn.join:hover { background: #6e9a12; color: #fff; }
+.invite .x { top: 10px; }
 
 @media (prefers-reduced-motion: reduce) { .card { transition: none; transform: none; } }

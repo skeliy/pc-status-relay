@@ -49,7 +49,41 @@
     }
   }
 
+  // アプリに出した招待で、ボタンが押されたかを見張る(押されたら裏方に伝える)
+  const watching = new Set();
+  async function watchInvite(code, until) {
+    if (watching.has(code)) return;
+    watching.add(code);
+    try {
+      while (Date.now() < until) {
+        await sleep(1000);
+        let d = null;
+        try {
+          const resp = await fetch('http://127.0.0.1:8789/invite-action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-PCS-Ext': '1' },
+            body: JSON.stringify({ code }),
+            signal: AbortSignal.timeout(1500),
+          });
+          d = resp.ok ? await resp.json() : null;
+        } catch (e) {}
+        if (!d) continue; // アプリが一時的に応えない
+        if (d.action) {
+          await ask('app-invite-action', { code, action: d.action });
+          return;
+        }
+        if (d.gone) return; // 招待が消えた(閉じられた・期限切れ)
+      }
+    } finally {
+      watching.delete(code);
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === 'watch-app-invite' && typeof msg.code === 'string') {
+      watchInvite(msg.code, Number(msg.until) || Date.now() + 120000);
+      return false;
+    }
     if (msg && msg.type === 'play-sound') {
       try {
         const audio = new Audio(chrome.runtime.getURL('notify.wav'));

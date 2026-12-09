@@ -66,6 +66,28 @@
   .roomrow.live { border-color: rgba(59,130,246,.6); background: rgba(59,130,246,.10); }
   .roomrow .grow { flex:1; min-width:0; }
   .roomrow .name { font-weight: 600; }
+  .msgrow { display:flex; gap:6px; margin-top:6px; }
+  .msgrow input { flex:1; width:auto; min-width:0; margin:0; }
+  .msgrow button { flex:none; }
+  /* 部屋のカード: だれが聴いているか(人のマーク+名前)と、何が流れているか(音符のマーク) */
+  .roomrow.stack { display:block; }
+  .roomrow .rowline { display:flex; align-items:center; gap:10px; margin-top:6px; }
+  .roomrow .rowline .music { flex:1; margin-top:0; }
+  .roomrow .rowline button { flex:none; }
+  .roomrow .people { display:flex; align-items:center; gap:6px; min-width:0; overflow:hidden; white-space:nowrap; }
+  .roomrow .person { display:inline-flex; align-items:center; gap:5px; min-width:0; flex:none; max-width:100%; }
+  .roomrow .person.shrink { flex:0 1 auto; }
+  .roomrow .person .av { width:18px; height:18px; border-radius:50%; display:grid; place-items:center; color:#fff; flex:none; }
+  .roomrow .person .av svg { width:12px; height:12px; }
+  .roomrow .person .pname { font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .roomrow .person .tag { flex:none; }
+  .roomrow .person + .person, .roomrow .people .more { margin-left:4px; }
+  .roomrow .more { flex:none; color: var(--muted); font-size:12px; font-weight:600; }
+  .roomrow .music { display:flex; align-items:center; gap:6px; margin-top:5px; font-size:12px; min-width:0; }
+  .roomrow .music .mi { width:18px; display:grid; place-items:center; flex:none; color: var(--accent); }
+  .roomrow .music.muted .mi { color: var(--muted); }
+  .roomrow .music .mi svg { width:14px; height:14px; }
+  .roomrow .music .mtext { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   .small { font-size: 11.5px; overflow:hidden; text-overflow:ellipsis; }
 </style>
 </head>

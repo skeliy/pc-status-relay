@@ -17,8 +17,8 @@ const RELAY = (process.env.LISTEN_TOGETHER_RELAY || 'https://pc-status-relay.onr
 const CARD_GAP = 8; // 通知どうしのすき間
 const PAD = 10; // 通知の窓の中の、影のための余白(toast.css の --pad と同じ)
 const MAX_CARDS = 4;
-const SHOW_MS = { voice: 3500, game: 6000 }; // 表示しておく時間(カーソルを乗せている間は消えない)
-const SIZE = { voice: { width: 380, height: 132 }, game: { width: 320, height: 96 } }; // 影の分の余白を含む
+const SHOW_MS = { voice: 3500, game: 6000, invite: 20000 }; // 表示しておく時間(カーソルを乗せている間は消えない)
+const SIZE = { voice: { width: 380, height: 132 }, game: { width: 320, height: 96 }, invite: { width: 340, height: 124 } }; // 影の分の余白を含む
 
 // Windows の状態を2秒ごとに知らせる係は watch.ps1(PowerShell)。
 //  q: 通知を出してよいか(SHQueryUserNotificationState。3 = 専用の全画面のゲーム、1 = 画面ロックなど)。調べられない時は -1
@@ -196,6 +196,7 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
     const s = getSettings();
     const who = (m.user && m.user.name) || '?';
     if (m.type === 'game') dlog(`got game: ${who} ${m.game} (game notify ${s.gameNotify ? 'on' : 'off'})`);
+    else if (m.type === 'custom') dlog(`got message: ${who} (game notify ${s.gameNotify ? 'on' : 'off'})`);
     else if (m.type === 'voice') dlog(`got voice: ${who} (voice notify ${s.voiceNotify ? 'on' : 'off'})`);
     else dlog('got ' + m.type);
     if (m.type === 'assigned') {
@@ -210,6 +211,10 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
     } else if (m.type === 'game' && s.gameNotify) {
       if (Date.now() - (m.at || Date.now()) > 60000) return dlog('  -> not shown: too old');
       notifyGame(m);
+    } else if (m.type === 'custom' && s.gameNotify) {
+      // 自分で書いた一言(「〜をプレイ中」の代わり)。ゲームの通知と同じ扱い
+      if (Date.now() - (m.at || Date.now()) > 60000) return dlog('  -> not shown: too old');
+      notifyCustom(m);
     }
   }
 
@@ -381,6 +386,11 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
     const c = findCard(e.sender);
     if (c) closeCard(c);
   });
+  // 招待の「参加する」「断る」
+  ipcMain.on('toast-action', (e, name) => {
+    const c = findCard(e.sender);
+    if (c && c.onAction) c.onAction(String(name));
+  });
 
   function notifyVoice(m) {
     playSound(); // 全画面の時も、音だけは鳴らす
@@ -393,6 +403,88 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
       avatar: (m.user && m.user.avatar) || null,
       text: T(`${(m.channel && m.channel.name) || ''} の通話に参加しました`, `joined the call in ${(m.channel && m.channel.name) || ''}`),
     });
+  }
+
+  function notifyCustom(m) {
+    if (blocked()) return dlog('  -> not shown (fullscreen/locked/in a game): ' + blockedWhy());
+    dlog('  -> shown');
+    showCard('game', { name: (m.user && m.user.name) || '?', avatar: (m.user && m.user.avatar) || null, playing: '', game: String(m.text || ''), custom: true });
+  }
+
+  // 自分で書いた一言を、友達に送る(拡張機能の通知の欄から)
+  async function sendCustom(text) {
+    const t = String(text || '').trim();
+    dlog('send message');
+    if (!t) return { ok: false, error: 'empty' };
+    if (!me.id) return { ok: false, error: 'not-registered' };
+    if (!approved) return { ok: false, error: 'not-approved' };
+    try {
+      const r = await call('POST', '/api/companion/custom', { id: me.id, key: me.key, text: t });
+      const d = r.data || {};
+      if (r.status !== 200) {
+        dlog(`  -> relay said ${r.status} ${d.error || ''}`);
+        return { ok: false, error: d.error || 'failed', retryAfter: d.retryAfter };
+      }
+      dlog(`  -> sent to ${d.sent}: ${(d.to || []).map((x) => x.name + (x.online ? '' : ' (offline)')).join(', ') || 'nobody'}`);
+      return { ok: true, sent: d.sent || 0 };
+    } catch (e) {
+      dlog('  -> send failed: ' + e.message);
+      return { ok: false, error: 'failed' };
+    }
+  }
+
+  // ---- 一緒に聴く招待(拡張機能から渡される)。ゲームの通知と同じ見た目で、参加する / 断る のボタンを付ける ----
+  const invites = new Map(); // 招待コード -> { card, action }
+  function showInvite({ code, from, expiresAt }) {
+    if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(code)) return { ok: false, error: 'bad' };
+    if (blocked()) {
+      dlog('invite: not shown (fullscreen/locked/in a game): ' + blockedWhy());
+      return { ok: false, error: 'blocked' }; // 拡張機能がいつもの通知を出す
+    }
+    const old = invites.get(code);
+    if (old && old.card && !old.card.win.isDestroyed()) return { ok: true };
+    const name = String(from || '?').slice(0, 40);
+    dlog('invite shown: ' + name);
+    const card = showCard('invite', {
+      name,
+      avatar: null,
+      line: T('が音楽に招待しています', 'is inviting you to listen together'),
+      join: T('参加する', 'Join'),
+      decline: T('断る', 'Decline'),
+    });
+    const entry = { card, action: null };
+    card.onAction = (a) => {
+      if (a !== 'join' && a !== 'decline') return;
+      entry.action = a;
+      dlog('invite ' + a);
+      closeCard(card);
+    };
+    invites.set(code, entry);
+    // 招待の期限が切れたら忘れる
+    const ttl = Math.max(5000, Math.min(5 * 60 * 1000, (Number(expiresAt) || 0) - Date.now() || 120000));
+    setTimeout(() => {
+      if (invites.get(code) === entry) invites.delete(code);
+    }, ttl + 30000);
+    return { ok: true };
+  }
+  // 拡張機能が「押されたか」を聞きに来る。押されていれば一度だけ返す
+  function inviteAction(code) {
+    const e = invites.get(code);
+    if (!e) return { ok: true, action: null, gone: true };
+    if (!e.action) return { ok: true, action: null, showing: !!(e.card && !e.card.win.isDestroyed()) };
+    invites.delete(code);
+    return { ok: true, action: e.action };
+  }
+  // 拡張機能の画面などで参加した・断った・期限が切れた時に、出ている招待を消す
+  function closeInvite(code) {
+    const e = invites.get(code);
+    if (!e) return { ok: true };
+    invites.delete(code);
+    if (e.card && !e.card.win.isDestroyed()) {
+      e.card.win.webContents.send('toast-leave');
+      setTimeout(() => closeCard(e.card), 260);
+    }
+    return { ok: true };
   }
 
   function notifyGame(m) {
@@ -496,7 +588,7 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
     };
   }
 
-  return { start, setProfile, test, state, debug, _debug: { handle, blocked, games, setQuns: (q, works) => ((quns = q), (checkWorks = works)), cards: () => cards } };
+  return { start, setProfile, test, state, debug, sendCustom, showInvite, inviteAction, closeInvite, _debug: { handle, blocked, games, setQuns: (q, works) => ((quns = q), (checkWorks = works)), cards: () => cards } };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

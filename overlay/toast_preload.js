@@ -6,4 +6,5 @@ contextBridge.exposeInMainWorld('toastApi', {
   onLeave: (fn) => ipcRenderer.on('toast-leave', () => fn()),
   hold: (on) => ipcRenderer.send('toast-hold', !!on),
   close: () => ipcRenderer.send('toast-close'),
+  action: (name) => ipcRenderer.send('toast-action', String(name)),
 });

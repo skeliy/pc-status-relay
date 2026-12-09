@@ -459,6 +459,19 @@ function startServer() {
         } catch (e) {}
         return reply(200, { ok: true, version, platform: process.platform, lyricsOn: !!settings.enabled, lyrics: lyricsDebug(), notify: notifier ? notifier.debug() : null });
       }
+      if (req.url === '/notify-custom') {
+        // 拡張機能の通知の欄から: 自分で書いた一言を友達に送る
+        if (!notifier) return reply(200, { ok: false, error: 'off' });
+        notifier.sendCustom(typeof body.text === 'string' ? body.text.slice(0, 200) : '').then((r) => reply(200, r), () => reply(200, { ok: false, error: 'failed' }));
+        return undefined;
+      }
+      if (req.url === '/invite-toast') {
+        if (!notifier) return reply(200, { ok: false, error: 'off' });
+        if (body.lang === 'ja' || body.lang === 'en') notifier.setProfile({ lang: body.lang });
+        return reply(200, notifier.showInvite({ code: body.code, from: body.from, expiresAt: body.expiresAt }));
+      }
+      if (req.url === '/invite-action') return reply(200, notifier ? notifier.inviteAction(String(body.code || '')) : { ok: false });
+      if (req.url === '/invite-toast-close') return reply(200, notifier ? notifier.closeInvite(String(body.code || '')) : { ok: false });
       if (req.url === '/notify-test') {
         if (notifier) setImmediate(() => notifier.test(body.kind === 'game' ? 'game' : 'voice'));
         return reply(200, { ok: true });

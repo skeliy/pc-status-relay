@@ -100,6 +100,52 @@
     return el('section', { class: 'update' }, parts);
   }
 
+  // 部屋のカードの絵(絵文字は使わない)
+  const PERSON_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 21c0-4.1 3.4-7 7.5-7s7.5 2.9 7.5 7"/></svg>';
+  const MUSIC_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>';
+  function iconEl(svg, cls) {
+    const s = el('span', { class: cls, 'aria-hidden': 'true' });
+    s.innerHTML = svg;
+    return s;
+  }
+  // 名前ごとに決まった色(同じ人はいつも同じ色)
+  function colorOf(name) {
+    let h = 0;
+    for (const ch of String(name || '')) h = (h * 31 + ch.codePointAt(0)) % 360;
+    return `hsl(${h}, 55%, 46%)`;
+  }
+  // 人のマーク + 名前 を1組にして、ホストを先頭に横に並べる。入りきらない時は「他2人」にまとめる
+  function peopleRow(people) {
+    const row = el('div', { class: 'people', title: people.map((m) => m.label + (m.host ? ` (${T('hostTag')})` : '')).join(T('sep')) });
+    const chips = people.map((m) => {
+      const av = iconEl(PERSON_ICON, 'av');
+      av.style.background = colorOf(m.label);
+      return el('span', { class: 'person' + (m.host ? ' host' : '') }, [
+        av,
+        el('span', { class: 'pname', text: m.label || '?' }),
+        m.host ? el('span', { class: 'tag', text: T('hostTag') }) : null,
+      ]);
+    });
+    chips.forEach((c) => row.appendChild(c));
+    const more = el('span', { class: 'more' });
+    // 画面に置かれてから、はみ出していれば右から順にまとめる
+    requestAnimationFrame(() => {
+      let shown = chips.length;
+      while (row.scrollWidth > row.clientWidth + 1 && shown > 1) {
+        shown--;
+        chips[shown].remove();
+        more.textContent = T('othersCount', chips.length - shown);
+        if (!more.isConnected) row.appendChild(more);
+      }
+      // 1人だけでも入りきらない時は、名前を「…」で短くする
+      if (row.scrollWidth > row.clientWidth + 1) chips[0].classList.add('shrink');
+    });
+    return row;
+  }
+  function musicRow(text, muted) {
+    return el('div', { class: 'music' + (muted ? ' muted' : '') }, [iconEl(MUSIC_ICON, 'mi'), el('span', { class: 'mtext', text })]);
+  }
+
   const GEAR_ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
   let lyricsAsking = null; // インストールの確認を出しているか(null はまだ決めていない)
 
@@ -216,7 +262,56 @@
       );
     }
     parts.push(row('game', T('notifyGame'), T('notifyGameHelp'), n.game, 'game'));
+    parts.push(messageRow(n));
     return section(T('notifyTitle'), parts);
+  }
+
+  // 「〜をプレイ中」の代わりに、自分で書いた一言を友達に送る(ゲームの通知と同じ見た目で届く)
+  let customDraft = ''; // 画面を描き直しても、書きかけの文が消えないように
+  let customStatus = null; // { text, warn }
+  function messageRow(n) {
+    const input = el('input', { type: 'text', maxlength: '80', placeholder: T('customPlaceholder'), 'aria-label': T('customTitle') });
+    input.value = customDraft;
+    const btn = el('button', { class: 'primary', type: 'button', text: T('customSend') });
+    const status = el('div', { class: 'muted small' + (customStatus && customStatus.warn ? ' warn' : ''), text: customStatus ? customStatus.text : '' });
+    const sync = () => {
+      btn.disabled = !n.approved || !input.value.trim();
+    };
+    input.addEventListener('input', () => {
+      customDraft = input.value;
+      sync();
+    });
+    const go = async () => {
+      const text = input.value.trim();
+      if (!text || !n.approved) return;
+      btn.disabled = true;
+      const r = await send({ type: 'notify-custom', text });
+      if (r && r.ok) {
+        customDraft = '';
+        input.value = '';
+        customStatus = { text: T('customSent', r.sent || 0), warn: false };
+      } else {
+        const err = (r && r.error) || 'failed';
+        customStatus = {
+          text: err === 'too-soon' ? T('customTooSoon', (r && r.retryAfter) || 30) : err === 'not-approved' ? T('customNotApproved') : T('customFailed'),
+          warn: true,
+        };
+      }
+      status.textContent = customStatus.text;
+      status.className = 'muted small' + (customStatus.warn ? ' warn' : '');
+      sync();
+    };
+    btn.addEventListener('click', go);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) go(); // 日本語の変換を決める Enter では送らない
+    });
+    sync();
+    return el('div', { class: 'nrow' }, [
+      el('div', { class: 'name', text: T('customTitle') }),
+      el('div', { class: 'muted small', text: n.approved ? T('customHelp') : T('customNotApproved') }),
+      el('div', { class: 'msgrow' }, [input, btn]),
+      status,
+    ]);
   }
 
   function render(data) {
@@ -278,15 +373,23 @@
         section(
           T('roomsTitle'),
           joinable.map((r) => {
-            let sub;
-            if (!r.known) sub = T('checking');
-            else if (!r.open) sub = r.canHost ? T('roomClosedCanHost') : T('roomClosedNow');
-            else sub = r.playing ? T('nowPlaying', r.playing.title || '?', r.playing.artist) : T('nobodyPlaying');
-            const lines = [el('div', { class: 'name', text: T('roomOf', r.owner) }), el('div', { class: 'muted small', text: sub })];
-            const names = (r.members || []).map((m) => (m.host ? `${m.label} (${T('hostTag')})` : m.label));
-            if (r.open && names.length) lines.push(el('div', { class: 'muted small', text: T('inRoomNow', names.join(T('sep'))) }));
-            return el('div', { class: 'roomrow' + (r.open && r.playing ? ' live' : '') }, [
-              el('div', { class: 'grow' }, lines),
+            // 部屋の名前は出さない。だれが聴いているか(人のマーク)と、何が流れているか(音符のマーク)を出す
+            let musicText;
+            let musicMuted = true;
+            if (!r.known) musicText = T('checking');
+            else if (!r.open) musicText = r.canHost ? T('roomClosedCanHost') : T('roomClosedNow');
+            else if (r.playing) {
+              musicText = r.playing.title ? (r.playing.artist ? `${r.playing.title} — ${r.playing.artist}` : r.playing.title) : '?';
+              musicMuted = false;
+            } else musicText = T('nobodyPlaying');
+            // ホストを先頭に、ほかの人を右へ並べる(開いていない部屋は、その部屋の人だけ)
+            let people = r.open && (r.members || []).length ? r.members.slice() : [{ label: r.owner, host: false }];
+            people.sort((a, b) => (b.host ? 1 : 0) - (a.host ? 1 : 0));
+            // 1行目: 人(横幅いっぱい使う) / 2行目: 曲と、参加するボタン
+            return el('div', { class: 'roomrow stack' + (r.open && r.playing ? ' live' : '') }, [
+              peopleRow(people),
+              el('div', { class: 'rowline' }, [
+                musicRow(musicText, musicMuted),
               // 開いていれば「参加する」、閉じていれば「ホストする」(だれかが先にホストしていたら、自動で参加になる)
               r.open || r.canHost
                 ? el('button', {
@@ -299,6 +402,7 @@
                     },
                   })
                 : null,
+              ]),
             ]);
           })
         )

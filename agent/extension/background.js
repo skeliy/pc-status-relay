@@ -152,20 +152,29 @@ async function handleInbox(messages) {
     invites.set(m.code, m);
     log('招待が届いた', m.fromLabel, m.room);
     playSound();
-    try {
-      chrome.notifications.create('invite:' + m.code, {
-        type: 'basic',
-        iconUrl: 'icons/icon128.png',
-        title: L('brand'),
-        message: L('notifyMessage', m.fromLabel, m.owner),
-        buttons: [{ title: L('join') }, { title: L('decline') }],
-        priority: 2,
-      });
-    } catch (e) {}
+    // Listen Together アプリが動いていれば、ゲームの通知と同じ見た目の招待をアプリに出してもらう(参加する / 断る のボタン付き)。
+    // アプリが無い・全画面などで出せない時は、ブラウザのいつもの通知を出す
+    const shown = await overlayPost('/invite-toast', { code: m.code, from: m.fromLabel, expiresAt: m.expiresAt, lang }, true);
+    if (shown && shown.ok) {
+      log('招待をアプリに出した');
+      watchAppInvite(m.code, m.expiresAt);
+    } else {
+      try {
+        chrome.notifications.create('invite:' + m.code, {
+          type: 'basic',
+          iconUrl: 'icons/icon128.png',
+          title: L('brand'),
+          message: L('notifyMessage', m.fromLabel, m.owner),
+          buttons: [{ title: L('join') }, { title: L('decline') }],
+          priority: 2,
+        });
+      } catch (e) {}
+    }
     setTimeout(() => {
       if (invites.get(m.code) === m) {
         invites.delete(m.code);
         chrome.notifications.clear('invite:' + m.code);
+        closeAppInvite(m.code);
         updateBadge();
       }
     }, Math.max(0, m.expiresAt - Date.now()));
@@ -173,11 +182,22 @@ async function handleInbox(messages) {
   updateBadge();
 }
 
+// アプリに出した招待のボタンが押されたかは、ずっと動いていられる画面に出ないページ(offscreen)に見張ってもらう
+async function watchAppInvite(code, expiresAt) {
+  await ensureOffscreen();
+  chrome.runtime.sendMessage({ type: 'watch-app-invite', code, until: Math.min(Number(expiresAt) || 0, Date.now() + 5 * 60 * 1000) }).catch(() => {});
+}
+// 拡張機能の画面などで参加した・断った時は、アプリに出ている招待も消す
+function closeAppInvite(code) {
+  overlayPost('/invite-toast-close', { code }).catch(() => {});
+}
+
 async function acceptInvite(code) {
   const inv = invites.get(code);
   if (!inv) return { ok: false, error: 'inviteExpired' };
   invites.delete(code);
   chrome.notifications.clear('invite:' + code);
+  closeAppInvite(code);
   try {
     const resp = await fetch(`${RELAY}/api/room/accept-invite`, {
       method: 'POST',
@@ -206,6 +226,7 @@ async function declineInvite(code) {
   const inv = invites.get(code);
   invites.delete(code);
   chrome.notifications.clear('invite:' + code);
+  closeAppInvite(code);
   updateBadge();
   if (!inv) return { ok: true };
   try {
@@ -1362,6 +1383,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   else if (message.type === 'offscreen-get-client') work = loadAll().then(() => client);
   else if (message.type === 'client-invalid') work = registerClient().then(() => ({ ok: true }));
   else if (message.type === 'inbox') work = handleInbox(message.messages).then(() => ({ ok: true }));
+  else if (message.type === 'app-invite-action') {
+    // アプリに出した招待で「参加する」「断る」が押された
+    work = loadAll().then(() => (message.action === 'join' ? acceptInvite(String(message.code)) : declineInvite(String(message.code))));
+  } else if (message.type === 'notify-custom') {
+    // 通知の欄から、自分で書いた一言を友達に送る
+    work = overlayPost('/notify-custom', { text: String(message.text || '').slice(0, 200) }, true).then((d) => d || { ok: false, error: 'off' });
+  }
   if (!work) return false;
   work.then((data) => sendResponse(data)).catch((e) => {
     log('エラー', e);

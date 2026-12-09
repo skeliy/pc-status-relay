@@ -1,12 +1,13 @@
 (function () {
   const q = new URLSearchParams(location.search);
-  const kind = q.get('kind') === 'game' ? 'game' : 'voice';
+  const kind = ['game', 'invite'].includes(q.get('kind')) ? q.get('kind') : 'voice';
   document.body.dataset.kind = kind;
   const $ = (id) => document.getElementById(id);
   const card = $('card');
   const closeLabel = q.get('lang') === 'ja' ? '閉じる' : 'Close';
   $('x1').setAttribute('aria-label', closeLabel);
   $('x2').setAttribute('aria-label', closeLabel);
+  $('x3').setAttribute('aria-label', closeLabel);
 
   // 画像が読めない時は、名前の頭文字の丸にする
   function setAvatar(img, url, name) {
@@ -37,7 +38,14 @@
       $('name1').textContent = d.name || '';
       $('line1').textContent = d.text || '';
       setAvatar($('avatar1'), d.avatar, d.name);
+    } else if (kind === 'invite') {
+      $('name3').textContent = d.name || '';
+      $('line3').textContent = d.line || '';
+      $('join').textContent = d.join || 'Join';
+      $('decline').textContent = d.decline || 'Decline';
+      setAvatar($('avatar3'), d.avatar, d.name);
     } else {
+      if (d.custom) document.body.dataset.custom = '1';
       $('name2').textContent = d.name || '';
       $('playing').textContent = d.playing || '';
       $('gameTitle').textContent = d.game || '';
@@ -49,7 +57,9 @@
   // カーソルが乗っている間は消さない
   card.addEventListener('mouseenter', () => window.toastApi.hold(true));
   card.addEventListener('mouseleave', () => window.toastApi.hold(false));
-  for (const x of [$('x1'), $('x2')]) {
+  $('join').addEventListener('click', () => window.toastApi.action('join'));
+  $('decline').addEventListener('click', () => window.toastApi.action('decline'));
+  for (const x of [$('x1'), $('x2'), $('x3')]) {
     x.addEventListener('click', () => {
       card.classList.add('out');
       setTimeout(() => window.toastApi.close(), 180);

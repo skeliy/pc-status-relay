@@ -450,6 +450,28 @@ async function reportGame(c, game) {
   return { ok: true, sent: to.length, to: to.map((o) => ({ name: displayName(o), online: Date.now() - o.lastSeen < 90000 })) };
 }
 
+// 「〜をプレイ中」の代わりに、自分で書いた一言を送る(拡張機能の通知の欄から)。
+// 受け取る側では、ゲームの通知と同じ見た目で出る(ゲームの通知をオンにしている人だけ)
+const CUSTOM_EVERY_MS = 30 * 1000; // 同じ人が続けて送れるのは 30秒に1回まで
+const CUSTOM_MAX = 80;
+const lastCustom = new Map(); // discordId -> 最後に送った時刻
+async function sendCustom(c, text) {
+  const t = String(text || '')
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CUSTOM_MAX);
+  if (!t) return { error: 'empty', status: 400 };
+  if (!c.discordId) return { error: 'not-approved', status: 403 };
+  const now = Date.now();
+  const wait = CUSTOM_EVERY_MS - (now - (lastCustom.get(c.discordId) || 0));
+  if (wait > 0) return { error: 'too-soon', status: 429, retryAfter: Math.ceil(wait / 1000) };
+  lastCustom.set(c.discordId, now);
+  const me = await publicMember(c.discordId);
+  const to = broadcast({ type: 'custom', user: me, text: t }, (o) => o.discordId !== c.discordId);
+  return { ok: true, sent: to.length, to: to.map((o) => ({ name: displayName(o), online: Date.now() - o.lastSeen < 90000 })) };
+}
+
 // サーバーのメンバー全員(割り当てのページの選択肢)。人数の多いサーバーでは、ボットの起動時に
 // Discord から届くのは一部の人だけなので、ページを開いた時に一覧を取り直す(1分に1回まで)
 let membersFetchedAt = 0;
@@ -600,6 +622,13 @@ function handle(req, res, url, h) {
     json(async (d) => {
       const c = auth(d);
       return c ? reportGame(c, d.game) : { error: 'unauthorized', status: 401 };
+    });
+    return true;
+  }
+  if (p === '/api/companion/custom' && req.method === 'POST') {
+    json(async (d) => {
+      const c = auth(d);
+      return c ? sendCustom(c, d.text) : { error: 'unauthorized', status: 401 };
     });
     return true;
   }
