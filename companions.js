@@ -472,6 +472,15 @@ async function sendCustom(c, text) {
   return { ok: true, sent: to.length, to: to.map((o) => ({ name: displayName(o), online: Date.now() - o.lastSeen < 90000 })) };
 }
 
+// 一緒に聴く招待を、その人の拡張機能と同じ持ち主の Listen Together アプリにも届ける。
+// (アプリは拡張機能の番号を知らせてくれている = c.client)。割り当て前の人にも届ける(Discord とは関係ないため)
+rooms.setInviteHook((clientId, inv) => {
+  for (const c of Object.values(companions)) {
+    if (c.client !== clientId) continue;
+    push(c, { type: 'invite', code: inv.code, room: inv.room, owner: inv.owner, fromLabel: inv.fromLabel, expiresAt: inv.expiresAt });
+  }
+});
+
 // サーバーのメンバー全員(割り当てのページの選択肢)。人数の多いサーバーでは、ボットの起動時に
 // Discord から届くのは一部の人だけなので、ページを開いた時に一覧を取り直す(1分に1回まで)
 let membersFetchedAt = 0;

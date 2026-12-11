@@ -336,6 +336,15 @@ function knownList(room) {
 }
 
 // ---------------------------------------------------------------- 受信箱(拡張機能だけの人)
+// 招待を、その人の Listen Together アプリにも届ける係(companions.js が登録する)。
+// アプリは Windows と一緒に動いているので、ブラウザを閉じていても招待が出せる
+let inviteHook = null;
+function setInviteHook(fn) {
+  inviteHook = typeof fn === 'function' ? fn : null;
+}
+// このサーバーが再起動して、拡張機能がまだ登録し直していない間に来た招待(登録し直した時に渡す)
+const pendingClientInvites = new Map(); // clientId -> [招待]
+
 function clientPush(clientId, msg) {
   const c = clients[clientId];
   if (!c) return false;
@@ -994,8 +1003,7 @@ function handle(req, res, parsedUrl, ctx) {
         const code = randomToken();
         room.invites.set(code, { key, expires: now + INVITE_TTL_MS, fromLabel: member.label });
         if (k.kind === 'client') {
-          if (!clients[k.id]) continue;
-          clientPush(k.id, {
+          const inv = {
             type: 'invite',
             room: room.id,
             owner: room.ownerLabel,
@@ -1003,7 +1011,18 @@ function handle(req, res, parsedUrl, ctx) {
             code,
             expiresAt: now + INVITE_TTL_MS,
             members: memberList(room).map((m) => m.label),
-          });
+          };
+          // その人の Listen Together アプリにも届ける(ブラウザを閉じていても出るように)
+          if (inviteHook) {
+            try {
+              inviteHook(k.id, inv);
+            } catch (e) {}
+          }
+          if (!clients[k.id]) {
+            const list = (pendingClientInvites.get(k.id) || []).filter((x) => x.expiresAt > now);
+            list.push(inv);
+            pendingClientInvites.set(k.id, list.slice(-5));
+          } else clientPush(k.id, inv);
         } else {
           // PC Status のエージェントには、いつものリクエスト(Ctrl+Alt+M と同じ形)で届ける
           agentHooks.push(k.id, {
@@ -1055,7 +1074,12 @@ function handleClient(req, res, parsedUrl, ctx) {
     if (!auth) return sendJson(res, 403, { error: 'unknown client' });
     const c = auth.rec;
     const since = parseInt(parsedUrl.searchParams.get('since') || '-1', 10);
-    if (!Number.isFinite(since) || since < 0) return sendJson(res, 200, { seq: c.seq, serverNow: Date.now(), messages: [] });
+    if (!Number.isFinite(since) || since < 0) {
+      // 拡張機能が動き始めたところ(ブラウザを開いた時など)。古い知らせは渡さないが、
+      // まだ期限が切れていない招待だけは渡す(ブラウザを閉じている間に来た招待に、アプリから参加できるように)
+      const live = c.queue.filter((m) => m.type === 'invite' && m.expiresAt > Date.now());
+      return sendJson(res, 200, { seq: c.seq, serverNow: Date.now(), messages: live });
+    }
     if (since > c.seq) return sendJson(res, 200, { seq: c.seq, serverNow: Date.now(), messages: [] }); // サーバーが再起動した
     const pending = c.queue.filter((m) => m.seq > since && Date.now() - m.at <= MESSAGE_TTL_MS);
     if (pending.length) return sendJson(res, 200, { seq: c.seq, serverNow: Date.now(), messages: pending });
@@ -1124,6 +1148,10 @@ function handleClient(req, res, parsedUrl, ctx) {
       c.label = cleanLabel(data.label, c.label || '');
       if (SERVICES.has(data.service)) c.service = data.service;
       c.lastSeen = Date.now();
+      // 登録し直す前に来た招待があれば、受信箱に入れておく
+      const waiting = (pendingClientInvites.get(id) || []).filter((x) => x.expiresAt > Date.now());
+      pendingClientInvites.delete(id);
+      for (const inv of waiting) clientPush(id, inv);
       sendJson(res, 200, { ok: true, client: id, key: c.key });
     });
     return;
@@ -1197,4 +1225,4 @@ function clientLabel(clientId) {
   return (c && c.label) || (clientId && restoredLabels[clientId] && restoredLabels[clientId].label) || '';
 }
 
-module.exports = { handle, buildZip, crc32, setAgentHooks, snapshot, restore, peersOf, clientLabel };
+module.exports = { handle, buildZip, crc32, setAgentHooks, setInviteHook, snapshot, restore, peersOf, clientLabel };

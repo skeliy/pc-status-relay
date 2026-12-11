@@ -17,7 +17,8 @@ const RELAY = (process.env.LISTEN_TOGETHER_RELAY || 'https://pc-status-relay.onr
 const CARD_GAP = 8; // 通知どうしのすき間
 const PAD = 10; // 通知の窓の中の、影のための余白(toast.css の --pad と同じ)
 const MAX_CARDS = 4;
-const SHOW_MS = { voice: 3500, game: 6000, invite: 20000 }; // 表示しておく時間(カーソルを乗せている間は消えない)
+const SHOW_MS = { voice: 3500, game: 6000, invite: 20000 };
+const INVITE_WAIT_MS = 3000; // 中継サーバーから直接届いた招待は、拡張機能から届くのをこれだけ待ってから出す // 表示しておく時間(カーソルを乗せている間は消えない)
 const SIZE = { voice: { width: 380, height: 132 }, game: { width: 320, height: 96 }, invite: { width: 340, height: 124 } }; // 影の分の余白を含む
 
 // Windows の状態を2秒ごとに知らせる係は watch.ps1(PowerShell)。
@@ -199,6 +200,10 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
     else if (m.type === 'custom') dlog(`got message: ${who} (game notify ${s.gameNotify ? 'on' : 'off'})`);
     else if (m.type === 'voice') dlog(`got voice: ${who} (voice notify ${s.voiceNotify ? 'on' : 'off'})`);
     else dlog('got ' + m.type);
+    if (m.type === 'invite') {
+      onRelayInvite(m);
+      return;
+    }
     if (m.type === 'assigned') {
       me.discordId = m.discordId || null;
       me.sig = m.sig || null;
@@ -435,16 +440,25 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
 
   // ---- 一緒に聴く招待(拡張機能から渡される)。ゲームの通知と同じ見た目で、参加する / 断る のボタンを付ける ----
   const invites = new Map(); // 招待コード -> { card, action }
-  function showInvite({ code, from, expiresAt }) {
+  // viaRelay: 中継サーバーから直接届いた招待(ブラウザが閉じていて、拡張機能が渡してこない時のため)
+  function showInvite({ code, from, expiresAt, viaRelay }) {
     if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(code)) return { ok: false, error: 'bad' };
+    const old = invites.get(code);
+    if (old) {
+      if (!viaRelay) old.ext = true; // 拡張機能も知っている(ブラウザが動いている)
+      // ブラウザを閉じている間にアプリで押されていた → 拡張機能にそのまま伝える
+      if (old.action) {
+        if (!viaRelay) invites.delete(code);
+        return { ok: true, action: old.action };
+      }
+      if (old.card && !old.card.win.isDestroyed()) return { ok: true };
+    }
     if (blocked()) {
       dlog('invite: not shown (fullscreen/locked/in a game): ' + blockedWhy());
       return { ok: false, error: 'blocked' }; // 拡張機能がいつもの通知を出す
     }
-    const old = invites.get(code);
-    if (old && old.card && !old.card.win.isDestroyed()) return { ok: true };
     const name = String(from || '?').slice(0, 40);
-    dlog('invite shown: ' + name);
+    dlog('invite shown: ' + name + (viaRelay ? ' (from relay)' : ''));
     const card = showCard('invite', {
       name,
       avatar: null,
@@ -452,12 +466,16 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
       join: T('参加する', 'Join'),
       decline: T('断る', 'Decline'),
     });
-    const entry = { card, action: null };
+    const entry = old || { card: null, action: null, ext: !viaRelay };
+    entry.card = card;
     card.onAction = (a) => {
       if (a !== 'join' && a !== 'decline') return;
       entry.action = a;
-      dlog('invite ' + a);
+      dlog('invite ' + a + (entry.ext ? '' : ' (browser not running)'));
       closeCard(card);
+      // ブラウザが動いていない時は、登録されたブラウザを開く。開いた拡張機能が招待を受け取り、
+      // ここで押された「参加する」を聞いて、そのまま部屋に入る
+      if (a === 'join' && !entry.ext) openBrowser();
     };
     invites.set(code, entry);
     // 招待の期限が切れたら忘れる
@@ -467,6 +485,58 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
     }, ttl + 30000);
     return { ok: true };
   }
+
+  // 中継サーバーから直接届いた招待。ブラウザが動いていれば拡張機能もすぐ同じ招待を渡してくるので、少し待ってから出す
+  function onRelayInvite(m) {
+    if (!m || typeof m.code !== 'string' || !(Number(m.expiresAt) > Date.now())) return;
+    if (invites.has(m.code)) return;
+    setTimeout(() => {
+      if (invites.has(m.code) || !(Number(m.expiresAt) > Date.now())) return;
+      showInvite({ code: m.code, from: m.fromLabel, expiresAt: m.expiresAt, viaRelay: true });
+    }, INVITE_WAIT_MS);
+  }
+
+  // 登録されたブラウザ(拡張機能が知らせてくれたもの)を、その人の音楽のページで開く
+  const SERVICE_URL = { apple: 'https://music.apple.com/', spotify: 'https://open.spotify.com/', ytm: 'https://music.youtube.com/', youtube: 'https://www.youtube.com/' };
+  function browserPaths(b) {
+    const L = process.env.LOCALAPPDATA || '';
+    const P = process.env.ProgramFiles || 'C:\\Program Files';
+    const P86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const at = (rel) => [L, P, P86].filter(Boolean).map((root) => path.join(root, rel));
+    return (
+      {
+        brave: at('BraveSoftware\\Brave-Browser\\Application\\brave.exe'),
+        chrome: at('Google\\Chrome\\Application\\chrome.exe'),
+        edge: at('Microsoft\\Edge\\Application\\msedge.exe'),
+        opera: [path.join(L, 'Programs\\Opera\\opera.exe'), path.join(L, 'Programs\\Opera GX\\opera.exe')],
+        vivaldi: at('Vivaldi\\Application\\vivaldi.exe'),
+      }[b] || []
+    );
+  }
+  function openBrowser() {
+    const url = SERVICE_URL[me.service] || SERVICE_URL.apple;
+    if (testMode) {
+      dlog('open browser: ' + (me.browser || 'default') + ' ' + url);
+      opened.push({ browser: me.browser || null, url });
+      return;
+    }
+    const exe = browserPaths(me.browser).find((x) => {
+      try {
+        return fs.existsSync(x);
+      } catch (e) {
+        return false;
+      }
+    });
+    dlog('open browser: ' + (exe ? me.browser : 'default') + ' ' + url);
+    try {
+      if (exe) spawn(exe, [url], { detached: true, stdio: 'ignore' }).unref();
+      else require('electron').shell.openExternal(url);
+    } catch (e) {
+      dlog('open browser failed: ' + e.message);
+    }
+  }
+  const opened = []; // テスト用
+
   // 拡張機能が「押されたか」を聞きに来る。押されていれば一度だけ返す
   function inviteAction(code) {
     const e = invites.get(code);
@@ -517,6 +587,10 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
     if (pcl && pcl !== me.names.pc) (me.names.pc = pcl), (changed = true);
     const client = str(p && p.client, 80);
     if (client && client !== me.client) (me.client = client), (changed = true);
+    const browser = str(p && p.browser, 20);
+    if (/^(brave|chrome|edge|opera|vivaldi|other)$/.test(browser) && browser !== me.browser) (me.browser = browser), (changed = true);
+    const service = str(p && p.service, 20);
+    if (/^(apple|spotify|ytm|youtube|none)$/.test(service) && service !== me.service) (me.service = service), (changed = true);
     const pc = str(p && p.pc, 80);
     if (pc && pc !== me.pc) (me.pc = pc), (changed = true);
     if ((l === 'ja' || l === 'en') && l !== me.lang) {
@@ -582,13 +656,16 @@ function createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings, appL
         withoutPath: watch.noPath,
         withoutPathNames: watch.noPathNames || [],
       },
+      browser: me.browser || null,
+      service: me.service || null,
+      opened: testMode ? opened.slice() : undefined,
       playing: [...games.playing],
       showing: cards.length,
       log: logLines.slice(),
     };
   }
 
-  return { start, setProfile, test, state, debug, sendCustom, showInvite, inviteAction, closeInvite, _debug: { handle, blocked, games, setQuns: (q, works) => ((quns = q), (checkWorks = works)), cards: () => cards } };
+  return { start, setProfile, test, state, debug, sendCustom, showInvite, inviteAction, closeInvite, _opened: opened, _debug: { handle, blocked, games, setQuns: (q, works) => ((quns = q), (checkWorks = works)), cards: () => cards } };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

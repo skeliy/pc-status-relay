@@ -445,7 +445,7 @@ function startServer() {
         // 拡張機能から: その人の名前と、通知に使う言語
         if (notifier) {
           const str = (v) => (typeof v === 'string' ? v : '');
-          const p = { label: str(body.label), pcLabel: str(body.pcLabel), client: str(body.client), pc: str(body.pc), lang: body.lang };
+          const p = { label: str(body.label), pcLabel: str(body.pcLabel), client: str(body.client), pc: str(body.pc), lang: body.lang, browser: str(body.browser), service: str(body.service) };
           if (typeof body.extLabel === 'string') p.extLabel = body.extLabel;
           notifier.setProfile(p);
         }

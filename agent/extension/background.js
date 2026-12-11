@@ -149,12 +149,22 @@ async function handleInbox(messages) {
   await loadAll();
   for (const m of messages || []) {
     if (m.type !== 'invite' || Date.now() > m.expiresAt) continue;
+    // 一度受け取った招待は、もう一度届いても出さない(ブラウザを開き直した時は、期限内の招待がもう一度届くため)
+    if (await inviteSeen(m.code)) continue;
     invites.set(m.code, m);
     log('招待が届いた', m.fromLabel, m.room);
-    playSound();
     // Listen Together アプリが動いていれば、ゲームの通知と同じ見た目の招待をアプリに出してもらう(参加する / 断る のボタン付き)。
     // アプリが無い・全画面などで出せない時は、ブラウザのいつもの通知を出す
     const shown = await overlayPost('/invite-toast', { code: m.code, from: m.fromLabel, expiresAt: m.expiresAt, lang }, true);
+    if (shown && shown.ok && shown.action) {
+      // ブラウザを閉じている間に、アプリの招待で「参加する」(または「断る」)が押されていた → そのとおりにする
+      log('アプリで押されていた招待', shown.action);
+      updateBadge();
+      if (shown.action === 'join') acceptInvite(m.code);
+      else declineInvite(m.code);
+      continue;
+    }
+    playSound();
     if (shown && shown.ok) {
       log('招待をアプリに出した');
       watchAppInvite(m.code, m.expiresAt);
@@ -183,6 +193,15 @@ async function handleInbox(messages) {
 }
 
 // アプリに出した招待のボタンが押されたかは、ずっと動いていられる画面に出ないページ(offscreen)に見張ってもらう
+async function inviteSeen(code) {
+  try {
+    const { seenInvites = [] } = await chrome.storage.session.get('seenInvites');
+    if (seenInvites.includes(code)) return true;
+    await chrome.storage.session.set({ seenInvites: seenInvites.concat(code).slice(-50) });
+  } catch (e) {}
+  return false;
+}
+
 async function watchAppInvite(code, expiresAt) {
   await ensureOffscreen();
   chrome.runtime.sendMessage({ type: 'watch-app-invite', code, until: Math.min(Number(expiresAt) || 0, Date.now() + 5 * 60 * 1000) }).catch(() => {});
@@ -1264,6 +1283,19 @@ let overlayDownUntil = 0;
 // extLabel: この拡張機能で決めた名前 / pcLabel: PC Status の名前 / client・pc: 番号
 // (skeliy の割り当てのページで「前に一緒に聴いたことのある人」を出すのに使う)。label は古いアプリ用
 let profileSent = { key: '', at: 0 };
+// このブラウザの種類(Brave / Chrome / Edge など)
+function browserKind() {
+  try {
+    const brands = ((navigator.userAgentData && navigator.userAgentData.brands) || []).map((b) => b.brand);
+    if (brands.some((b) => /brave/i.test(b))) return 'brave';
+    if (brands.some((b) => /edge/i.test(b))) return 'edge';
+    if (brands.some((b) => /opera/i.test(b))) return 'opera';
+    if (brands.some((b) => /vivaldi/i.test(b))) return 'vivaldi';
+    if (brands.some((b) => /google chrome/i.test(b))) return 'chrome';
+    if (/Edg\//.test(navigator.userAgent)) return 'edge';
+  } catch (e) {}
+  return 'other';
+}
 function sendProfileToApp(force) {
   const extLabel = (client && client.label) || '';
   const pcLabel = (agent.data && agent.data.label) || '';
@@ -1274,6 +1306,9 @@ function sendProfileToApp(force) {
     client: (client && client.client) || '',
     pc: (agent.data && agent.data.pc) || '',
     lang,
+    // ブラウザを閉じている時に招待で「参加する」が押されたら、アプリがこのブラウザをこの音楽のページで開く
+    browser: browserKind(),
+    service: (client && client.service) || '',
   };
   const key = JSON.stringify(body);
   // 変わった時と、10分おきにだけ送る(アプリが無い PC では、送れないだけで何も起きない)
@@ -1465,6 +1500,8 @@ chrome.alarms.onAlarm.addListener(async (a) => {
     await loadAll();
     checkOwnFolder();
     peekRooms(true);
+    // アプリに、この拡張機能の番号やブラウザの種類を知らせておく(PC Status が無い人も。ブラウザを閉じている時の招待のため)
+    sendProfileToApp(false);
   }
   if (a.name === 'room-keepalive') {
     await loadAll();
