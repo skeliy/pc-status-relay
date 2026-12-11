@@ -15,6 +15,7 @@
   const AUTO_END_SEC = 4; // 曲の残りがこれ以下で別の曲に変わったら「最後まで行って自動で次に進んだ」とみなす
   const AUTO_HOLD_SEC = 8; // 流していた人から次の曲が届くのを待つ時間
   const STABLE_SEC = 1.0; // 合った状態がこの時間続いたら「合った」とする
+  const RESUME_MID_SEC = 8; // 別の曲がこれより先の位置から流れ始めたら「前に止めた曲の続きを再生した」とみなす(新しく選んだ曲は最初から始まる)
   const SEEK_CONFIRM_SEC = 1.0; // 再生位置の飛びがこの時間続いたら「自分でシークした」とする(読み取りの一瞬のぶれでは送らない)
 
   function now() {
@@ -49,6 +50,9 @@
       this.substitute = null; // { until, desc } 見つからなかった曲の代わりに、聴いている人が自分で選ぶのを待っている
       this.ourLoads = new Map(); // こちらで流した曲の番号 -> 時刻(遅れて始まった曲を「自分で選んだ曲」と間違えないため)
       this.seenSongs = new Map(); // 自分のプレイヤーで見た曲の番号 -> { title, artist, duration }(届いた情報の食い違いに気付くため)
+      this.staleLocal = null; // { id } 届いた曲に合わせきれなかった時に、自分のプレイヤーに残っていた曲
+      this.prevLocal = null; // 前に見た自分のプレイヤー { id, playing }
+      this.lastRejoin = -1e9;
     }
 
     _expected(snap, t) {
@@ -171,11 +175,17 @@
       if (song && song.id && song.id === sharedId) {
         this.lastOnShared = { id: song.id, position: Number(state.position) || 0, duration: Number(song.duration) || 0, at: t };
       }
+      this.prevLocal = song && song.id ? { id: song.id, playing: !!state.isPlaying } : null;
       return cmds;
     }
 
     _converge(st, t) {
       const tg = this.target;
+      // 曲のタブが裏に回っていると、ブラウザがこのタブの動きを1分に1回まで間引く。
+      // 動けなかった間の時間は、合わせるための待ち時間に数えない
+      const prevSeen = tg.lastSeen != null ? tg.lastSeen : tg.at;
+      if (t - prevSeen > 5) tg.deadline += t - prevSeen;
+      tg.lastSeen = t;
       if (st.phase === 'ad') {
         // 無料版の広告中は待つ(広告が長くても時間切れにしない。終わったら位置を合わせる)
         tg.deadline = Math.max(tg.deadline, t + 10);
@@ -184,21 +194,16 @@
       if (t > tg.deadline) {
         this.log('相手の状態に合わせきれないまま時間切れ');
         this.target = null;
-        // 合わせきれなかった自分の状態を「新しく選んだ・シークした」と勘違いして送らないよう、今の状態を基準にしておく
-        // ただし今流れている曲が届いた曲と違う時は、届いた曲の番号をこの曲に結び付けない
-        // (結び付けると、この曲の位置を送った時に、届いた曲の番号が付いてしまう)
+        // 合わせきれなかった自分の状態を「新しく選んだ・シークした」と勘違いして送らないようにする
         if (st.song && st.song.id) {
           const same = st.song.id === tg.ownId || looseSame(tg.desc, st.song);
-          const desc = same
-            ? tg.desc
-            : {
-                title: st.song.title || null,
-                artist: st.song.artist || null,
-                duration: Number(st.song.duration) || null,
-                alts: [],
-                ids: st.song.localOnly || !this.service ? {} : { [this.service]: st.song.id },
-              };
-          this.shared = { desc, ownId: st.song.id, playing: !!st.isPlaying, position: Number(st.position) || 0, at: t, mine: false };
+          if (same) {
+            this.shared = { desc: tg.desc, ownId: st.song.id, playing: !!st.isPlaying, position: Number(st.position) || 0, at: t, mine: false };
+          } else {
+            // 違う曲が残ったまま。みんなの曲は届いた曲のまま覚えておき、残った曲は「合わせきれなかった曲」として覚える。
+            // (前はこの曲をみんなの曲にしていたため、後でこの曲の続きを再生すると、みんなの曲が前の曲に戻ってしまっていた)
+            this.staleLocal = { id: st.song.id };
+          }
         }
         return [];
       }
@@ -416,6 +421,24 @@
           return this._holdAutoAdvance(sh, st, t);
         }
         if (!(playing && st.phase === PLAYING)) return;
+        // 前に止めた曲(合わせきれずに残った曲・裏のタブで止まっていた曲)の続きが流れ始めた。
+        // 新しく選んだ曲ではないので、みんなには送らず、みんなが今聴いている曲に戻す
+        const stale = this.staleLocal && this.staleLocal.id === song.id;
+        const justStarted = !(this.prevLocal && this.prevLocal.id === song.id && this.prevLocal.playing);
+        const resumedMid = justStarted && (Number(st.position) || 0) > RESUME_MID_SEC;
+        if ((stale || resumedMid) && sh && (sh.playing || t - sh.at < 600)) {
+          if (t - this.lastRejoin > 20) {
+            this.lastRejoin = t;
+            this.staleLocal = null;
+            this.log(`前に止めた曲が途中から流れ始めた → みんなの曲に戻す: ${song.title} → ${sh.desc.title}`);
+            // このサービスでの番号が分かっていればそれで、無ければ曲名などで探して流す(別のサービスのタブで選んだ曲のこともある)
+            const ownId = (sh.desc.ids && this.service && sh.desc.ids[this.service]) || null;
+            this.target = Object.assign({}, sh, { ownId, position: this._expected(sh, t), at: t, deadline: t + 25, from: null, loaded: false });
+            this.lastCmd = {};
+          }
+          return [];
+        }
+        this.staleLocal = null;
         this._broadcast(st, t);
         return;
       }

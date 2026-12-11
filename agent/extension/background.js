@@ -895,6 +895,7 @@ function handleRoomMessage(m, serverNow) {
   const age = Math.max(0, (serverNow - m.at) / 1000);
   if (m.type === 'state') {
     engine.onRemote(m.data || {}, age, m.fromLabel);
+    wakeMusicTabs();
   } else if (m.type === 'joined') {
     if (m.from !== room.you) setNotice('joinedNotice', [m.fromLabel], 6);
     // 新しく来た人にも今の曲を流すため、こちらで流れていれば送り直す
@@ -1049,6 +1050,25 @@ async function debugInfo() {
 }
 
 // ---------------------------------------------------------------- タブ
+// 曲のタブが裏に回って止まっていると、ブラウザがそのタブの動きを1分に1回まで間引く(音が出ていないタブ)。
+// そのままだと届いた曲に合わせるのが1分以上遅れるので、合わせている間は、こちらからタブを起こして状態を聞く
+let wakeTimer = null;
+let wakeUntil = 0;
+function wakeMusicTabs() {
+  wakeUntil = Date.now() + 40000;
+  if (wakeTimer) return;
+  const step = async () => {
+    wakeTimer = null;
+    if (!engine.target || Date.now() > wakeUntil) return;
+    try {
+      const list = await chrome.tabs.query({ url: MUSIC_URL_PATTERNS });
+      for (const t of list) chrome.tabs.sendMessage(t.id, { type: 'tick-now' }).catch(() => {});
+    } catch (e) {}
+    wakeTimer = setTimeout(step, 800);
+  };
+  step();
+}
+
 function primaryTab() {
   const now = Date.now();
   for (const [id, t] of tabs) if (now - t.at > TAB_ALIVE_MS) tabs.delete(id);

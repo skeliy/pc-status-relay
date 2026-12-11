@@ -66,17 +66,34 @@
     });
   }
 
+  // 裏方から「今の状態をすぐ知らせて」と言われた(裏に回ったタブはブラウザが動きを間引くので、時計を待たずに動く)
+  let tickSoon = false;
+  try {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (!msg || msg.type !== 'tick-now' || stopped) return;
+      tickSoon = true;
+      // ページの部品に今の状態を出してもらう(届いたら、すぐ裏方に知らせる)
+      window.postMessage({ source: SRC_CMD, cmd: { id: 'peek-' + Date.now(), action: 'peek' } }, '*');
+    });
+  } catch (e) {}
+
   function onMessage(e) {
     if (e.source !== window || !e.data || e.data.source !== SRC_PAGE) return;
     if (e.data.kind === 'state') {
       const prev = latestState;
       latestState = e.data.state;
+      if (tickSoon) {
+        tickSoon = false;
+        tick();
+        return;
+      }
       const p = prev && prev.song;
       const n = latestState && latestState.song;
       const changed = !prev || (p && p.id) !== (n && n.id) || prev.isPlaying !== latestState.isPlaying || prev.phase !== latestState.phase;
       if (changed && Date.now() - lastTickAt > 150) tick(); // 曲が変わった・再生/停止した時はすぐ知らせる
     } else if (e.data.kind === 'result') {
       const r = e.data.result;
+      if (r && typeof r.id === 'string' && r.id.startsWith('peek-')) return; // 状態を聞いただけ
       if (r && typeof r.id === 'string' && r.id.startsWith('rev-')) onReverseResult(r);
       else results.push(r);
     }
