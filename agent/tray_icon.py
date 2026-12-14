@@ -15,9 +15,16 @@
 
 config.json の "show_tray_icon" を true にした場合だけ有効になります
 (友達のPCまで一律で増やしたくない、という理由でデフォルトはfalseにしてあります)。
+
+アイコンの絵は、このフォルダに tray_image.png / .jpg / .gif を置くと、青い丸の代わりにその絵になる
+(config.json の "tray_image" に場所を書いてもよい)。GIF は動く(コマごとの長さも GIF の通り)。
+置いた後はエージェントを起動し直す。
 """
 
+import os
+import sys
 import threading
+import time
 import webbrowser
 
 try:
@@ -89,9 +96,76 @@ def make_icon_image():
     return img
 
 
-def start_tray_icon(config, music=None):
+ICON_SIZE = 64   # メニューバー/通知領域ではこれが小さく縮められる(Retina でもぼやけない大きさ)
+IMAGE_NAMES = ("tray_image.gif", "tray_image.png", "tray_image.jpg", "tray_image.jpeg")
+
+
+def find_custom_image(config):
+    """好きな絵の場所(config.json の tray_image、なければこのフォルダの tray_image.*)。なければ None。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    want = (config.get("tray_image") or "").strip()
+    if want:
+        path = os.path.expanduser(want)
+        if not os.path.isabs(path):
+            path = os.path.join(here, path)
+        return path if os.path.isfile(path) else None
+    for name in IMAGE_NAMES:
+        path = os.path.join(here, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _fit_square(frame):
+    """絵を正方形に収める(はみ出さないように縮め、余りは透明)。"""
+    frame = frame.convert("RGBA")
+    frame.thumbnail((ICON_SIZE, ICON_SIZE), Image.LANCZOS)
+    square = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
+    square.paste(frame, ((ICON_SIZE - frame.width) // 2, (ICON_SIZE - frame.height) // 2), frame)
+    return square
+
+
+def load_custom_frames(path):
+    """[(画像, 表示する秒数), ...] を返す。静止画は1コマ。読めなければ None。"""
+    try:
+        from PIL import ImageSequence
+
+        img = Image.open(path)
+        frames = []
+        for f in ImageSequence.Iterator(img):
+            ms = f.info.get("duration", img.info.get("duration", 100)) or 100
+            frames.append((_fit_square(f), max(ms, 50) / 1000.0))   # 速すぎるコマは 0.05 秒にそろえる
+            if len(frames) >= 600:   # 長すぎる GIF は最初の 600 コマだけ
+                break
+        return frames or None
+    except Exception as e:
+        print(f"[トレイアイコン] 絵を読めませんでした({path}): {e}")
+        return None
+
+
+def _animate(icon, frames):
+    """GIF のコマを順番にアイコンへ入れていく(ずっと繰り返す)。"""
+    set_icon = lambda im: setattr(icon, "icon", im)
+    if sys.platform == "darwin":
+        try:   # Mac では画面の書き換えはメインスレッドでする決まりなので、そちらに頼む
+            from PyObjCTools import AppHelper
+
+            set_icon = lambda im: AppHelper.callAfter(setattr, icon, "icon", im)
+        except Exception:
+            pass
+    while True:
+        for im, sec in frames:
+            try:
+                set_icon(im)
+            except Exception:
+                pass
+            time.sleep(sec)
+
+
+def start_tray_icon(config, music=None, run=True):
     """トレイアイコンをバックグラウンドスレッドで起動する。
     pystray/Pillowが使えない環境では何もせず None を返す(agent.py本体は止めない)。
+    run=False の時は作るだけで動かさない(Mac 用。呼んだ側がメインスレッドで icon.run() する)。
     """
     if not TRAY_AVAILABLE:
         print("[トレイアイコン] pystray/Pillowが無いため表示をスキップします(pip install -r requirements.txt で追加できます)")
@@ -132,12 +206,32 @@ def start_tray_icon(config, music=None):
     items += [pystray.Menu.SEPARATOR, pystray.MenuItem("終了", quit_app)]
     menu = pystray.Menu(*items)
 
+    frames = None
+    custom = find_custom_image(config)
+    if custom:
+        frames = load_custom_frames(custom)
+        if frames:
+            kind = f"動く絵 {len(frames)} コマ" if len(frames) > 1 else "絵"
+            print(f"[トレイアイコン] {os.path.basename(custom)} を使います({kind})")
+
     icon = pystray.Icon(
         "pc_status_agent",
-        icon=make_icon_image(),
+        icon=frames[0][0] if frames else make_icon_image(),
         title=config.get("pc_label", "PCステータス"),
         menu=menu,
     )
+
+    if frames and len(frames) > 1:
+        threading.Thread(target=_animate, args=(icon, frames), name="tray-anim", daemon=True).start()
+
+    if not run:
+        try:   # Mac: Dock にアイコンを出さず、メニューバーだけに出す
+            import AppKit
+
+            AppKit.NSApplication.sharedApplication().setActivationPolicy_(1)   # Accessory
+        except Exception:
+            pass
+        return icon
 
     thread = threading.Thread(target=icon.run, daemon=True)
     thread.start()

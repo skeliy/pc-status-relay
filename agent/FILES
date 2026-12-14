@@ -6,6 +6,7 @@ agent.py
 status_logic.py
 local_status_server.py
 tray_icon.py
+tray_image.gif
 music_sync.py
 popup.py
 week_log.py
