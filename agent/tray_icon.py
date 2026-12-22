@@ -7,7 +7,7 @@
   設定していない場合は、中継サーバーから閲覧用の URL をもらって開く。中継サーバーに
   繋がらない時だけ、このPC自身のカスタムステータス設定画面を開く)
 ・右クリック → メニュー(ダッシュボードを開く/カスタムステータス設定を開く/
-  曲の共有をリクエスト・終了/終了)
+  曲の共有をリクエスト・終了/Discordの背景を変える/終了)
 
 必要なライブラリ: pystray, Pillow (requirements.txtに含まれています)
 これらが入っていない/使えない環境では、エラーにはせず単にトレイアイコンを出さないだけにします
@@ -22,6 +22,7 @@ config.json の "show_tray_icon" を true にした場合だけ有効になり�
 """
 
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -81,6 +82,49 @@ def fetch_dashboard_url(config, timeout=8):
 
 def local_ui_url(config):
     return f"http://127.0.0.1:{config.get('local_ui_port', 8787)}/"
+
+
+BACKGROUND_TOOL = "背景を変える.pyw"
+
+
+def find_background_tool(config):
+    """Discord の背景を変えるツールの場所を探す。見つからなければ None。
+
+    順番: config.json の background_tool → ツールを開いた時に書き残された場所 → 隣の discord-background フォルダ
+    """
+    candidates = [os.path.expanduser((config.get("background_tool") or "").strip())]
+    try:
+        note = os.path.join(os.environ.get("APPDATA", ""), "discord-background", "path.txt")
+        with open(note, "r", encoding="utf-8") as f:
+            candidates.append(f.read().strip())
+    except OSError:
+        pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates.append(os.path.join(here, "..", "..", "discord-background", BACKGROUND_TOOL))
+    for path in candidates:
+        if path and os.path.basename(path) == BACKGROUND_TOOL and os.path.isfile(path):
+            return os.path.normpath(path)
+    return None
+
+
+def open_background_tool(config):
+    path = find_background_tool(config)
+    if path:
+        # 黒い画面を出さないように、pythonw.exe があればそちらで開く
+        pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        exe = pythonw if os.path.isfile(pythonw) else sys.executable
+        try:
+            subprocess.Popen([exe, path], cwd=os.path.dirname(path))
+            return
+        except OSError as e:
+            message = f"背景を変えるツールを開けませんでした。\n{e}"
+    else:
+        message = f"背景を変えるツールが見つかりません。\n「{BACKGROUND_TOOL}」を一度ダブルクリックで開くと、次からここで開けます。"
+    print(f"[トレイアイコン] {message}")
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, message, "Discordの背景を変える", 0x40 | 0x10000)
 
 
 def make_icon_image():
@@ -203,6 +247,10 @@ def start_tray_icon(config, music=None, run=True):
     if music is not None:
         # 文字は開くたびに変わる(「リクエストする」/「取り消す」/「終了する」)
         items.append(pystray.MenuItem(lambda item: music.status_text(), lambda icon, item: music.toggle()))
+    if sys.platform == "win32" or find_background_tool(config):
+        items.append(pystray.MenuItem(
+            "Discordの背景を変える",
+            lambda icon, item: threading.Thread(target=open_background_tool, args=(config,), daemon=True).start()))
     items += [pystray.Menu.SEPARATOR, pystray.MenuItem("終了", quit_app)]
     menu = pystray.Menu(*items)
 
