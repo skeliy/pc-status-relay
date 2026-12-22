@@ -63,6 +63,15 @@ class StatusTracker:
         self._key = None
         self._started_at = None
 
+    def export_state(self):
+        return {"key": self._key, "startedAt": self._started_at}
+
+    def import_state(self, state):
+        """再起動の前に export_state() したものを戻す(継続時間が0に戻らないように)。"""
+        if state and state.get("key") and state.get("startedAt"):
+            self._key = state["key"]
+            self._started_at = state["startedAt"]
+
     def update(self, key, now: float = None) -> float:
         if now is None:
             now = time.time()

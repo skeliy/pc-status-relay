@@ -7,3 +7,4 @@ week_log.json.*
 schedule.json
 relay_backup.json
 relay_backup.json.*
+restart_state.json

@@ -135,24 +135,81 @@ def _safe_relative_path(name):
     return norm
 
 
+# 更新で再起動する直前に呼ぶ処理(main_loop が入れる)。カスタムステータスや曲の共有を次に引き継ぐ
+RESTART_STATE_PATH = os.path.join(SCRIPT_DIR, "restart_state.json")
+RESTART_STATE_MAX_AGE_SEC = 120
+_before_restart = None
+_update_lock = threading.Lock()
+
+
+def save_restart_state(override, tracker, music):
+    active, text, remaining = override.snapshot()
+    state = {
+        "savedAt": time.time(),
+        "custom": {"text": text, "until": time.time() + remaining} if active else None,
+        "tracker": tracker.export_state(),
+        "music": music.export_state() if music is not None else None,
+    }
+    with open(RESTART_STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+
+
+def take_restart_state():
+    """直前の再起動で残した状態を読んで、ファイルは消す。無い・古い・壊れている時は空。"""
+    try:
+        with open(RESTART_STATE_PATH, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        print(f"[再起動] 前の状態を読めませんでした: {e}")
+        state = {}
+    try:
+        os.remove(RESTART_STATE_PATH)
+    except OSError:
+        pass
+    if not isinstance(state, dict) or not 0 <= time.time() - state.get("savedAt", 0) < RESTART_STATE_MAX_AGE_SEC:
+        return {}
+    return state
+
+
 def restart_self():
     """このプログラムをもう一度起動し直して、今のプロセスは終わる。"""
+    if _before_restart is not None:
+        try:
+            _before_restart()
+        except Exception as e:
+            print(f"[再起動] 状態を引き継げませんでした: {e}")
     args = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:]
     subprocess.Popen(args, cwd=SCRIPT_DIR)
     os._exit(0)
 
 
-def self_update(config):
+def self_update(config, relay=None):
+    """新しいバージョンがあれば入れ替えて再起動する(その時は戻ってこない)。
+
+    relay に中継サーバーのURLを渡すと、GitHub の代わりにそこからファイルを取る。
+    GitHub の raw は更新が見えるまで数分かかることがあり、中継サーバーなら知らせた版と必ず同じになる。
+    """
+    with _update_lock:
+        _self_update(config, relay)
+
+
+def _self_update(config, relay):
     if not config.get("auto_update_enabled", True):
         return
     base = (config.get("update_base_url") or "").rstrip("/")
     if not base or PLACEHOLDER_MARKER in base:
         return
+    headers = {}
+    if relay:
+        base = relay.rstrip("/") + "/api/agent-files"
+        headers = {"Authorization": f"Bearer {config['write_token']}"}
     try:
-        resp = requests.get(base + "/VERSION", timeout=8)
+        resp = requests.get(base + "/VERSION", headers=headers, timeout=8)
         resp.raise_for_status()
         remote_version = resp.text.strip()
-        resp = requests.get(base + "/FILES", timeout=8)
+        resp = requests.get(base + "/FILES", headers=headers, timeout=8)
         resp.raise_for_status()
         names = [ln.strip() for ln in resp.text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     except Exception as e:
@@ -183,7 +240,7 @@ def self_update(config):
     downloaded = []
     try:
         for name, rel in paths:
-            resp = requests.get(base + "/" + name, timeout=15)
+            resp = requests.get(base + "/" + name, headers=headers, timeout=15)
             resp.raise_for_status()
             content = resp.content
             if not content.strip():
@@ -211,24 +268,30 @@ def self_update(config):
     restart_self()
 
 
-def start_periodic_update(config, override, music):
-    """起動中も30分ごとに新しいバージョンを確認する(以前は起動した時しか確認しなかったので、
-    PCを付けっぱなしの友達には、再起動するまで更新が届かなかった)。
-    カスタムステータスや曲の共有の最中は、再起動で消えてしまうので更新を後回しにする。"""
+_next_relay_update_try = 0.0
+
+
+def update_if_announced(config, announced):
+    """中継サーバーが返事で知らせてきたバージョンの方が新しければ、すぐに更新して再起動する。"""
+    global _next_relay_update_try
+    if not isinstance(announced, str) or _version_tuple(announced) <= _version_tuple(_read_local_version()):
+        return
+    if time.monotonic() < _next_relay_update_try:
+        return
+    _next_relay_update_try = time.monotonic() + 60  # 失敗した時に何度も取りに行かないように
+    self_update(config, relay=config["server_url"].split("/api/", 1)[0])
+
+
+def start_periodic_update(config):
+    """起動中も30分ごとに GitHub を確認する。普段は中継サーバーの知らせ(update_if_announced)で
+    すぐに更新されるので、これは知らせが届かなかった時のための予備。"""
     interval = float(config.get("update_check_interval_min", 30)) * 60
     if interval <= 0:
         return
 
-    def busy():
-        if override.snapshot()[0]:
-            return True
-        return music is not None and music.is_busy()
-
     def loop():
         while True:
             time.sleep(interval)
-            if busy():
-                continue
             try:
                 self_update(config)  # 新しければここで再起動するので戻ってこない
             except Exception as e:
@@ -349,7 +412,7 @@ def register_lyrics_install_link():
     threading.Thread(target=work, name="lyrics-install-link", daemon=True).start()
 
 
-def start_music(config):
+def start_music(config, previous=None):
     """曲の共有機能を起動する。必要なファイルが無い・使えない環境では何もしない。"""
     if not config.get("music_enabled", True):
         return None
@@ -360,7 +423,7 @@ def start_music(config):
         print(f"[曲の共有] 起動できませんでした(ファイル不足?): {e}")
         return None
     try:
-        music = MusicSync(config, notifier=make_notifier())
+        music = MusicSync(config, notifier=make_notifier(), previous=previous)
     except Exception as e:
         print(f"[曲の共有] 起動できませんでした: {e}")
         return None
@@ -376,6 +439,11 @@ def start_music(config):
 def main_loop(config):
     override = StatusOverride()
     tracker = StatusTracker()
+    previous = take_restart_state()
+    custom = previous.get("custom")
+    if custom and custom["until"] > time.time():
+        override.set(custom["text"], (custom["until"] - time.time()) / 60.0)
+    tracker.import_state(previous.get("tracker"))
     register_lyrics_install_link()
 
     for attempt in range(20):  # 再起動直後は古いプロセスがまだポートを使っていることがあるので少し粘る
@@ -396,8 +464,8 @@ def main_loop(config):
             else:
                 time.sleep(0.5)
 
-    music = start_music(config)
-    start_periodic_update(config, override, music)
+    music = start_music(config, previous.get("music"))
+    start_periodic_update(config)
 
     # 1週間分の「何にどれくらい時間を使ったか」をこのPCに記録して、1分ごとに中継サーバーへ送る
     weeklog = None
@@ -418,14 +486,26 @@ def main_loop(config):
     except Exception as e:
         print(f"[中継サーバーの控え] 始められませんでした: {e}")
 
+    tray = None
     if config.get("show_tray_icon", False):
         try:
             from tray_icon import start_tray_icon
 
-            if start_tray_icon(config, music=music):
+            tray = start_tray_icon(config, music=music)
+            if tray:
                 print("[トレイアイコン] タスクバー右下(通知領域)にアイコンを表示しました")
         except Exception as e:
             print(f"[トレイアイコン] 表示できませんでした: {e}")
+
+    def before_restart():
+        save_restart_state(override, tracker, music)
+        if weeklog is not None:
+            weeklog.save()
+        if tray:
+            tray.visible = False  # 消してから終わらないと、押せないアイコンが右下に残る
+
+    global _before_restart
+    _before_restart = before_restart
 
     print(f"[起動] pc_id={config['pc_id']} pc_label={config['pc_label']} -> {config['server_url']}")
     headers = {"Authorization": f"Bearer {config['write_token']}", "Content-Type": "application/json"}
@@ -447,6 +527,11 @@ def main_loop(config):
                 tag = "カスタム" if payload["isCustom"] else ("AFK" if payload["isAfk"] else "自動")
                 mins = int(payload["durationSeconds"] // 60)
                 print(f"[送信:{tag}] status={payload['status']!r} 継続={mins}分")
+                try:
+                    announced = resp.json().get("agentVersion")
+                except (ValueError, AttributeError):
+                    announced = None
+                update_if_announced(config, announced)
         except requests.exceptions.RequestException as e:
             print(f"[警告] サーバーへの送信に失敗しました: {e}")
         except Exception as e:

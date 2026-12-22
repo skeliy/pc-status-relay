@@ -68,6 +68,21 @@ const HISTORY_RETENTION_MS = HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const HISTORY_MAX_SEGMENTS = parseInt(process.env.HISTORY_MAX_SEGMENTS || '5000', 10);
 const HISTORY_TITLE_MAX_SEGMENTS = parseInt(process.env.HISTORY_TITLE_MAX_SEGMENTS || '4000', 10);
 
+// 各PCのエージェントの最新版。GitHub に push すると Render がこのサーバーを作り直すので、
+// 起動した時の agent フォルダの中身が最新になる。番号は POST /api/status の返事に載せて各PCに知らせる
+const AGENT_DIR = path.join(__dirname, 'agent');
+const AGENT_FILES = new Set(['VERSION', 'FILES']);
+let AGENT_VERSION = null;
+try {
+  AGENT_VERSION = fs.readFileSync(path.join(AGENT_DIR, 'VERSION'), 'utf8').trim() || null;
+  for (const line of fs.readFileSync(path.join(AGENT_DIR, 'FILES'), 'utf8').split(/\r?\n/)) {
+    const name = line.trim();
+    if (name && !name.startsWith('#') && !name.includes('..')) AGENT_FILES.add(name);
+  }
+} catch (e) {
+  console.warn('[エージェントの更新] agent フォルダを読めませんでした: ' + e.message);
+}
+
 const DASHBOARD_HTML_PATH = path.join(__dirname, 'public', 'dashboard.html');
 const HISTORY_HTML_PATH = path.join(__dirname, 'public', 'history.html');
 // 今の様子・予定表・1週間の使い方をまとめたページ(トレイの青い丸から開く)。/dashboard でもこれを出す
@@ -726,7 +741,29 @@ const server = http.createServer((req, res) => {
       };
       const info = recordHistory(id, data, now);
       recordTitleHistory(id, data, info, now);
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true, agentVersion: AGENT_VERSION });
+    });
+    return;
+  }
+
+  // エージェントの更新ファイルを配る(agent/FILES に書いてあるものだけ)
+  if (pathname.startsWith('/api/agent-files/') && req.method === 'GET') {
+    if (!isWriteAuthorized(req)) {
+      sendJson(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    const name = pathname.slice('/api/agent-files/'.length);
+    if (!AGENT_FILES.has(name)) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    fs.readFile(path.join(AGENT_DIR, name), (err, data) => {
+      if (err) {
+        sendJson(res, 404, { error: 'not found' });
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+      res.end(data);
     });
     return;
   }

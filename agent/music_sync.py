@@ -104,7 +104,7 @@ class ConsoleNotifier:
 
 
 class MusicSync:
-    def __init__(self, config, notifier=None, open_url=None, clock=None, start_threads=True):
+    def __init__(self, config, notifier=None, open_url=None, clock=None, start_threads=True, previous=None):
         self.config = config
         self.pc_id = config["pc_id"]
         self.pc_label = config.get("pc_label") or self.pc_id
@@ -139,8 +139,20 @@ class MusicSync:
         self.http = requests.Session() if requests else None
         self._ext_version_cache = (None, None)
 
+        if previous:  # 更新で再起動した → 部屋に入ったまま続ける
+            for name in self.CARRY_OVER:
+                if name in previous:
+                    setattr(self, name, previous[name])
+
         if start_threads:
             self.start()
+
+    # 再起動をまたいで引き継ぐもの
+    CARRY_OVER = ("own_token", "own_you", "own_members", "own_host", "own_owner", "joined", "joined_members", "ext_service")
+
+    def export_state(self):
+        with self.lock:
+            return {name: getattr(self, name) for name in self.CARRY_OVER}
 
     # ------------------------------------------------------------------ 起動
     def start(self):
@@ -162,11 +174,6 @@ class MusicSync:
     def sharing(self):
         with self.lock:
             return bool(self.joined) or len(self._other_members_locked()) > 0
-
-    def is_busy(self):
-        """自動アップデートの再起動を後回しにすべきか。"""
-        with self.lock:
-            return self.sharing() or self.pending_out is not None
 
     def status_text(self):
         with self.lock:
