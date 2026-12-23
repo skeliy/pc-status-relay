@@ -329,7 +329,7 @@ const openApps = new Set();
 // 中継サーバーの PC(pc1 など)と、予定表の人(skeliy / toro)を名前で結び付ける
 function personOf(label){ const s = String(label || '').toLowerCase(); if (s.includes('skeliy')) return 'skeliy'; if (s.includes('toro') || s.includes('とろ')) return 'toro'; return null; }
 const NAME = { skeliy: 'skeliy', toro: 'とろ' };
-const REQ_PEOPLE = ['toro']; // ペンで予定の変更を送れる人
+const REQ_PEOPLE = ['toro', 'skeliy']; // ペンで予定の変更を送れる人
 
 /* ---------- 予定表 ---------- */
 const CAT = {class:'授業',test:'テスト',study:'勉強',gym:'筋トレ',meal:'ご飯',busy:'用事',move:'移動',brk:'休み時間',free:'自由時間',sleep:'睡眠'};

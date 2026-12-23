@@ -18,7 +18,7 @@
 const crypto = require('crypto');
 
 const CLAUDE_KEY_SHA256 = process.env.CLAUDE_KEY_SHA256 || '828881361ad97ec056239fee534e66e6ecee567dcf1f34d65eb8fb0fde941943';
-const PEOPLE = ['toro'];               // ペンから予定を変えられる人
+const PEOPLE = ['toro', 'skeliy'];     // ペンから予定を変えられる人
 const MAX_TEXT = 500;
 const MAX_KEEP = 200;                  // 覚えておくお願いの数
 const KEEP_MS = 45 * 24 * 3600 * 1000; // 45日より古いものは忘れる
