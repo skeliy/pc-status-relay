@@ -491,9 +491,9 @@ function renderPenBadge(){ $('penBadge').hidden = !(REQ_PEOPLE.includes(who) && 
 function renderReqs(){
   renderPenBadge();
   if ($('sheet').hidden) return;
-  $('sheetTitle').textContent = (NAME[who] || who) + ' の予定の変更を送る';
+  $('sheetTitle').textContent = (NAME[sheetWho] || sheetWho) + ' の予定の変更を送る';
   $('reqWhen').textContent = autoFire ? '送るとすぐ Claude に届き、数分で予定表に反映します。' : '送ると Claude が1時間以内に予定表に反映します。';
-  const mine = reqs.filter((r) => r.person===who);
+  const mine = reqs.filter((r) => r.person===sheetWho);
   const tops = mine.filter((r) => !r.replyTo || !mine.some((x) => x.id===r.replyTo)).sort((a,b) => b.at-a.at).slice(0,8);
   const kids = (id) => mine.filter((r) => r.replyTo===id).sort((a,b) => a.at-b.at);
   const item = (r) => { const open = r.status==='question' && !mine.some((x) => x.replyTo===r.id); const st = r.status==='question' && !open ? ['wait','答えました'] : (ST[r.status] || ST.new);
@@ -515,7 +515,7 @@ async function sendReq(text, replyTo, btn, msg, done, imgs){
   btn.disabled = true; msg.className = 'msg'; msg.textContent = imgs.length ? '画像と一緒に送っています…' : '送っています…';
   try {
     const u = new URL('/api/sched-requests', location.origin); if (TOKEN) u.searchParams.set('token', TOKEN);
-    const r = await fetch(u.toString(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ person: who, text, replyTo: replyTo || null, images: imgs }) });
+    const r = await fetch(u.toString(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ person: sheetWho, text, replyTo: replyTo || null, images: imgs }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(/^image/.test(d.error || '') ? '画像を送れませんでした。枚数を減らすか、別の画像で試してください。' : d.error === 'too-many' ? 'まだ反映していないお願いが多すぎます。少し待ってから送ってください。' : '送れませんでした（'+(d.error || r.status)+'）。');
     if (done) done();
@@ -572,7 +572,8 @@ card.addEventListener('dragleave', (e) => { if (e.target === card) card.classLis
 card.addEventListener('drop', (e) => { card.classList.remove('drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files); } });
 
 let lastFocus = null;
-function openSheet(){ lastFocus = document.activeElement; $('sheet').hidden = false; $('reqMsg').textContent = ''; renderReqs(); pollReqs(); setTimeout(() => $('reqText').focus(), 0); }
+let sheetWho = 'toro'; // ペンを押した時の人。開いている間に上のカードが入れ替わっても変えない
+function openSheet(){ sheetWho = who; lastFocus = document.activeElement; $('sheet').hidden = false; $('reqMsg').textContent = ''; renderReqs(); pollReqs(); setTimeout(() => $('reqText').focus(), 0); }
 function closeSheet(){ $('sheet').hidden = true; if (lastFocus) lastFocus.focus(); }
 $('pen').onclick = openSheet;
 $('sheetClose').onclick = closeSheet;
