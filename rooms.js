@@ -21,6 +21,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const hidden = require('./hidden');
 
 const ROOM_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const OWNER_TIMEOUT_MS = 150000; // 持ち主のエージェントからこの時間連絡が無ければ部屋を閉じる
@@ -45,6 +46,31 @@ const savedOwner = Object.create(null); // 部屋 id -> 最後のホストの名
 const savedOwnerPc = Object.create(null); // 部屋 id -> その部屋の持ち主の PC の番号
 const joinFailures = new Map(); // ip -> [timestamps]
 const clients = Object.create(null); // 拡張機能ごとの受信箱 clientId -> { key, label, service, lastSeen, seq, queue, waiters }
+
+// 見せない人(hidden.js)か。拡張機能の番号か名前で見る。名前で当てはまった拡張機能は、番号も覚えておく
+function hiddenClient(id) {
+  if (!id) return false;
+  if (hidden.isHiddenClient(id)) return true;
+  const c = clients[id];
+  const label = (c && c.label) || (restoredLabels[id] && restoredLabels[id].label) || '';
+  if (label && hidden.isHiddenName(label)) {
+    hidden.hideClient(id);
+    return true;
+  }
+  return false;
+}
+function hiddenKnown(k) {
+  if (!k) return true;
+  if (k.kind === 'client' && hiddenClient(k.id)) return true;
+  if (hidden.isHiddenName(k.label)) {
+    if (k.kind === 'client') hidden.hideClient(k.id);
+    return true;
+  }
+  return false;
+}
+function hiddenMember(m) {
+  return !!m && (hidden.isHiddenName(m.label) || hiddenClient(m.clientId) || hiddenClient(m.viewer));
+}
 
 // エージェント(PC Status)向けのやり取りは server.js 側にあるので、そこから仕組みを受け取る
 let agentHooks = { online: () => false, push: () => {} };
@@ -151,9 +177,13 @@ function viewerOf(m) {
 function friendSet(auth, data) {
   const me = auth.id;
   const set = new Set();
+  if (hiddenClient(me)) {
+    auth.rec.friendIds = [];
+    return set;
+  }
   const list = Array.isArray(data.friends) ? data.friends.slice(0, 300) : [];
   for (const c of list) {
-    if (c && typeof c.f === 'string' && typeof c.s === 'string' && c.f.length <= 40 && c.s.length <= 60 && c.f !== me) {
+    if (c && typeof c.f === 'string' && typeof c.s === 'string' && c.f.length <= 40 && c.s.length <= 60 && c.f !== me && !hiddenClient(c.f)) {
       if (safeEqual(c.s, friendSig(me, c.f))) set.add(c.f);
     }
   }
@@ -164,7 +194,7 @@ function friendSet(auth, data) {
     auth.rec.agentPc = a.pc.slice(0, 64);
   }
   if (auth.rec.agentPc) {
-    for (const [id, c] of Object.entries(clients)) if (c.agentPc && id !== me) set.add(id);
+    for (const [id, c] of Object.entries(clients)) if (c.agentPc && id !== me && !hiddenClient(id)) set.add(id);
   }
   return set;
 }
@@ -292,7 +322,7 @@ function pickHost(room) {
 }
 
 function memberList(room) {
-  return Array.from(room.members.values()).map((m) => ({
+  return Array.from(room.members.values()).filter((m) => !hiddenMember(m)).map((m) => ({
     id: m.id,
     label: m.label,
     service: m.service,
@@ -310,7 +340,7 @@ function knownKeyOf(member) {
 
 function recordKnown(room, member) {
   const key = knownKeyOf(member);
-  if (!key) return;
+  if (!key || hiddenMember(member)) return;
   room.known.set(key, {
     key,
     kind: key.startsWith('c:') ? 'client' : 'agent',
@@ -325,7 +355,7 @@ function knownList(room) {
   const present = new Set(Array.from(room.members.values()).map(knownKeyOf).filter(Boolean));
   const now = Date.now();
   return Array.from(room.known.values())
-    .filter((k) => !present.has(k.key))
+    .filter((k) => !present.has(k.key) && !hiddenKnown(k))
     .sort((a, b) => b.lastAt - a.lastAt)
     .slice(0, 20)
     .map((k) => {
@@ -347,7 +377,7 @@ const pendingClientInvites = new Map(); // clientId -> [招待]
 
 function clientPush(clientId, msg) {
   const c = clients[clientId];
-  if (!c) return false;
+  if (!c || hiddenClient(clientId)) return false;
   c.seq += 1;
   c.queue.push(Object.assign({ seq: c.seq, at: Date.now() }, msg));
   const now = Date.now();
@@ -409,7 +439,7 @@ function friendCards(room, member) {
   const out = [];
   for (const m of room.members.values()) {
     const f = viewerOf(m);
-    if (!f || f === me || m === member) continue;
+    if (!f || f === me || m === member || hiddenMember(m)) continue;
     out.push({ f, l: m.label, s: friendSig(me, f) });
   }
   return out;
@@ -731,6 +761,10 @@ function handle(req, res, parsedUrl, ctx) {
     if (err) return sendJson(res, 400, { error: err.message });
     const id = typeof data.room === 'string' ? data.room.trim().toLowerCase() : '';
     const now = Date.now();
+    // 見せない人は、部屋を開くことも入ることもできない
+    if ((typeof data.client === 'string' && hiddenClient(data.client)) || hidden.isHiddenName(data.label)) {
+      return sendJson(res, 403, { error: 'not-allowed' });
+    }
 
     if (action === 'open') {
       // エージェント(config の listen_room がこの部屋のPC)。部屋が閉じていればホストになり、
@@ -987,7 +1021,7 @@ function handle(req, res, parsedUrl, ctx) {
         // 部屋の中の人と一緒に聴いたことのある、拡張機能だけの人(今ブラウザを開いている人)にも届ける
         const inside = new Set(Array.from(room.members.values()).map(viewerOf).filter(Boolean));
         for (const [cid, c] of Object.entries(clients)) {
-          if (inside.has(cid) || c.agentPc || now - c.lastSeen > CLIENT_ONLINE_MS) continue;
+          if (inside.has(cid) || c.agentPc || now - c.lastSeen > CLIENT_ONLINE_MS || hiddenClient(cid)) continue;
           if (!(c.friendIds || []).some((f) => inside.has(f))) continue;
           const key = 'c:' + cid;
           if (!room.known.has(key)) room.known.set(key, { key, kind: 'client', id: cid, label: c.label || 'guest', service: c.service, lastAt: now });
@@ -998,7 +1032,7 @@ function handle(req, res, parsedUrl, ctx) {
       const invited = [];
       for (const key of targets) {
         const k = room.known.get(key);
-        if (!k) continue;
+        if (!k || hiddenKnown(k)) continue;
         if (Array.from(room.members.values()).some((m) => knownKeyOf(m) === key)) continue;
         const code = randomToken();
         room.invites.set(code, { key, expires: now + INVITE_TTL_MS, fromLabel: member.label });
@@ -1148,6 +1182,12 @@ function handleClient(req, res, parsedUrl, ctx) {
       c.label = cleanLabel(data.label, c.label || '');
       if (SERVICES.has(data.service)) c.service = data.service;
       c.lastSeen = Date.now();
+      // 見せない人: 登録は受け付けるが(ずっと登録し直しに来ないように)、何も届けず、どこにも出さない
+      if (hiddenClient(id)) {
+        pendingClientInvites.delete(id);
+        purgeClient(id);
+        return sendJson(res, 200, { ok: true, client: id, key: c.key });
+      }
       // 登録し直す前に来た招待があれば、受信箱に入れておく
       const waiting = (pendingClientInvites.get(id) || []).filter((x) => x.expiresAt > Date.now());
       pendingClientInvites.delete(id);
@@ -1163,16 +1203,17 @@ function handleClient(req, res, parsedUrl, ctx) {
 // ---- 再起動しても消えないように、持ち主の PC に控えてもらう分(backup.js が使う) ----
 function snapshot() {
   const known = {};
-  for (const [id, list] of Object.entries(savedKnown)) known[id] = list.slice(0, 200);
+  for (const [id, list] of Object.entries(savedKnown)) known[id] = list.filter((k) => !hiddenKnown(k)).slice(0, 200);
   for (const [id, room] of Object.entries(rooms)) {
-    if (room.known.size) known[id] = Array.from(room.known.values()).slice(0, 200);
+    if (room.known.size) known[id] = Array.from(room.known.values()).filter((k) => !hiddenKnown(k)).slice(0, 200);
   }
   const owners = Object.assign({}, savedOwner);
   for (const [id, room] of Object.entries(rooms)) if (room.ownerLabel) owners[id] = room.ownerLabel;
+  for (const [id, label] of Object.entries(owners)) if (hidden.isHiddenName(label)) delete owners[id];
   const ownerPcs = Object.assign({}, savedOwnerPc);
   for (const [id, room] of Object.entries(rooms)) if (room.ownerPc) ownerPcs[id] = room.ownerPc;
   const clientLabels = {};
-  for (const [id, c] of Object.entries(clients)) if (c.label) clientLabels[id] = { label: c.label, service: c.service };
+  for (const [id, c] of Object.entries(clients)) if (c.label && !hiddenClient(id)) clientLabels[id] = { label: c.label, service: c.service };
   return { known, owners, ownerPcs, clientLabels };
 }
 
@@ -1182,7 +1223,7 @@ function restore(data) {
     if (!Array.isArray(list)) continue;
     const room = rooms[id];
     for (const k of list) {
-      if (!k || typeof k.key !== 'string') continue;
+      if (!k || typeof k.key !== 'string' || hiddenKnown(k)) continue;
       if (room) {
         if (!room.known.has(k.key)) room.known.set(k.key, k); // 今の記録の方を優先する
       } else {
@@ -1192,14 +1233,19 @@ function restore(data) {
     }
   }
   for (const [id, label] of Object.entries(data.owners || {})) {
-    if (typeof label !== 'string') continue;
+    if (typeof label !== 'string' || hidden.isHiddenName(label)) continue;
     if (rooms[id]) { if (!rooms[id].ownerLabel) rooms[id].ownerLabel = label; } else if (!savedOwner[id]) savedOwner[id] = label;
   }
   for (const [id, pc] of Object.entries(data.ownerPcs || {})) {
     if (typeof pc !== 'string') continue;
     if (rooms[id]) { if (!rooms[id].ownerPc) rooms[id].ownerPc = pc; } else if (!savedOwnerPc[id]) savedOwnerPc[id] = pc;
   }
-  for (const [id, info] of Object.entries(data.clientLabels || {})) if (info && typeof info.label === 'string') restoredLabels[id] = info;
+  for (const [id, info] of Object.entries(data.clientLabels || {})) {
+    if (!info || typeof info.label !== 'string') continue;
+    if (hidden.isHiddenName(info.label)) hidden.hideClient(id);
+    else restoredLabels[id] = info;
+  }
+  purgeHidden();
 }
 const restoredLabels = Object.create(null); // 再起動前の拡張機能の名前(拡張機能がまた繋がるまでの間に使う)
 
@@ -1212,8 +1258,8 @@ function peersOf(clientId, pcId) {
   const consider = (roomId, list, owner, ownerPc) => {
     const mine = !!(pcId && ownerPc && ownerPc === pcId);
     if (!mine && !list.some((k) => keys.has(k.key))) return;
-    if (owner && !mine) names.add(owner);
-    for (const k of list) if (!keys.has(k.key) && k.label) names.add(k.label);
+    if (owner && !mine && !hidden.isHiddenName(owner)) names.add(owner);
+    for (const k of list) if (!keys.has(k.key) && k.label && !hiddenKnown(k)) names.add(k.label);
   };
   for (const [id, room] of Object.entries(rooms)) consider(id, Array.from(room.known.values()), room.ownerLabel, room.ownerPc);
   for (const [id, list] of Object.entries(savedKnown)) consider(id, list, savedOwner[id], savedOwnerPc[id]);
@@ -1225,4 +1271,54 @@ function clientLabel(clientId) {
   return (c && c.label) || (clientId && restoredLabels[clientId] && restoredLabels[clientId].label) || '';
 }
 
-module.exports = { handle, buildZip, crc32, setAgentHooks, setInviteHook, snapshot, restore, peersOf, clientLabel };
+// ---- 見せない人を、今覚えていることから消す(起動時・控えを戻した時・定期的に) ----
+function purgeClient(id) {
+  const c = clients[id];
+  if (c) {
+    c.queue = [];
+    c.presence = null;
+    c.friendIds = [];
+    const waiters = c.waiters;
+    c.waiters = [];
+    for (const w of waiters) {
+      clearTimeout(w.timer);
+      w.sendJson(w.res, 200, { seq: c.seq, serverNow: Date.now(), messages: [] });
+    }
+  }
+  pendingClientInvites.delete(id);
+  delete restoredLabels[id];
+  const sid = selfRoomId(id);
+  if (rooms[sid]) {
+    const r = rooms[sid];
+    for (const [t] of Array.from(r.members)) r.members.delete(t);
+    wake(r);
+    delete rooms[sid];
+  }
+  delete savedKnown[sid];
+  delete savedOwner[sid];
+  delete savedOwnerPc[sid];
+}
+
+function purgeHidden() {
+  for (const id of Object.keys(clients)) if (hiddenClient(id)) purgeClient(id);
+  for (const id of Object.keys(restoredLabels)) if (hiddenClient(id)) delete restoredLabels[id];
+  for (const [id, room] of Object.entries(rooms)) {
+    for (const [t, m] of Array.from(room.members)) if (hiddenMember(m)) removeMember(room, t, 'leave');
+    for (const [key, k] of Array.from(room.known)) if (hiddenKnown(k)) room.known.delete(key);
+    for (const [code, inv] of Array.from(room.invites)) {
+      const k = String(inv.key || '');
+      if (k.startsWith('c:') && hiddenClient(k.slice(2))) room.invites.delete(code);
+    }
+    if (!rooms[id]) continue;
+    if (!isOpen(room) && hidden.isHiddenName(room.ownerLabel)) delete rooms[id];
+  }
+  for (const [id, list] of Object.entries(savedKnown)) {
+    savedKnown[id] = list.filter((k) => !hiddenKnown(k));
+    if (!savedKnown[id].length) delete savedKnown[id];
+  }
+  for (const [id, label] of Object.entries(savedOwner)) if (hidden.isHiddenName(label)) delete savedOwner[id];
+  for (const c of Object.values(clients)) if (Array.isArray(c.friendIds)) c.friendIds = c.friendIds.filter((f) => !hiddenClient(f));
+}
+setInterval(purgeHidden, 60 * 1000).unref();
+
+module.exports = { handle, buildZip, crc32, setAgentHooks, setInviteHook, snapshot, restore, peersOf, clientLabel, purgeHidden, isHiddenClient: hiddenClient };

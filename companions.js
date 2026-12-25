@@ -11,6 +11,7 @@
 
 const crypto = require('crypto');
 const rooms = require('./rooms');
+const hidden = require('./hidden');
 
 const GUILD_ID = process.env.DISCORD_GUILD_ID || '1377680403904598177';
 const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN || '';
@@ -66,7 +67,41 @@ function rememberMember(m) {
     roles: Array.isArray(m.roles) ? m.roles.map(String) : null,
   };
   discord.members.set(u.id, rec);
+  hidden.checkMember({ id: u.id, name: rec.name, username: rec.username, globalName: u.global_name, bot: rec.bot });
   return rec;
+}
+
+// 見せない人(hidden.js)のアプリか。名前・Discord の番号・拡張機能の番号のどれかで当てはまれば、ほかの番号も覚える
+function isHiddenCompanion(id, c) {
+  if (!c) return false;
+  const n = c.names || {};
+  const m = c.discordId ? discord.members.get(c.discordId) : null;
+  const hit =
+    c.hidden ||
+    hidden.isHiddenApp(id) ||
+    hidden.isHiddenDiscord(c.discordId) ||
+    (m && hidden.checkMember({ id: m.id, name: m.name, username: m.username, bot: m.bot })) ||
+    ['ext', 'pc', 'win', 'legacy'].some((k) => k !== 'win' && hidden.isHiddenName(n[k])) ||
+    (c.client && rooms.isHiddenClient(c.client));
+  if (!hit) return false;
+  hidden.hideApp(id);
+  if (c.client) hidden.hideClient(c.client);
+  if (c.discordId) hidden.hideDiscord(c.discordId);
+  return true;
+}
+// 見せない人のアプリには何も届けず、だれなのかも忘れる(アプリ側は「まだ選ばれていない」状態のまま静かに待つ)
+function hideCompanion(id, c) {
+  c.hidden = true;
+  c.discordId = null;
+  c.sig = null;
+  c.dmSent = true;
+  clearTimeout(c.dmTimer);
+  c.dmTimer = null;
+  c.queue = [];
+}
+function purgeHidden() {
+  for (const [id, c] of Object.entries(companions)) if (isHiddenCompanion(id, c)) hideCompanion(id, c);
+  rooms.purgeHidden();
 }
 
 function rememberChannel(c) {
@@ -170,11 +205,13 @@ function onVoiceState(d) {
   if (d.channel_id) discord.voice.set(d.user_id, d.channel_id);
   else discord.voice.delete(d.user_id);
   if (!d.channel_id || d.channel_id === before || isBot) return;
+  // 見せない人が通話に入っても知らせない(数にも入れない)
+  if (hidden.isHiddenDiscord(d.user_id) || (member && hidden.checkMember(member))) return;
   let count = 0;
   for (const [uid, ch] of discord.voice) {
     if (ch !== d.channel_id) continue;
     const m = discord.members.get(uid);
-    if (!(m && m.bot)) count += 1;
+    if (!(m && m.bot) && !hidden.isHiddenDiscord(uid)) count += 1;
   }
   if (count !== 1) return;
   const who = member || { id: d.user_id, name: d.user_id, avatar: avatarUrl(d.user_id) };
@@ -219,6 +256,7 @@ function onGuildCreate(g) {
   for (const v of g.voice_states || []) if (v.channel_id) discord.voice.set(v.user_id, v.channel_id); // 今いる人は数えるだけ(知らせない)
   discord.ready = true;
   discord.status = 'ready';
+  purgeHidden();
 }
 
 let ws = null;
@@ -330,6 +368,10 @@ function broadcast(msg, filter) {
   for (const id of Object.keys(companions)) {
     const c = companions[id];
     if (!c.discordId) continue; // 持ち主が選ぶまでは届けない
+    if (c.hidden || isHiddenCompanion(id, c)) {
+      hideCompanion(id, c);
+      continue;
+    }
     if (filter && !filter(c)) continue;
     push(c, msg);
     to.push(c);
@@ -426,6 +468,12 @@ async function hello(data) {
     c.discordId = data.discordId;
     c.sig = data.sig;
   }
+  if (isHiddenCompanion(id, c) || hidden.isHiddenDiscord(data.discordId)) {
+    hidden.hideApp(id);
+    if (c.client) hidden.hideClient(c.client);
+    hideCompanion(id, c);
+    return { id, key, approved: false, discordId: null, sig: null, me: null, seq: c.seq };
+  }
   if (!c.dmSent) {
     if (hasGoodName(c) || c.discordId) sendNewInstallDm(c);
     else if (!c.dmTimer) {
@@ -439,6 +487,7 @@ async function hello(data) {
 async function reportGame(c, game) {
   const name = String(game || '').trim().slice(0, 60);
   if (!name) return { error: 'missing-game', status: 400 };
+  if (c.hidden) return { ok: true, sent: 0 };
   if (!c.discordId) return { error: 'not-approved', status: 403 };
   const k = `${c.discordId}|${name.toLowerCase()}`;
   const now = Date.now();
@@ -476,7 +525,7 @@ async function sendCustom(c, text) {
 // (アプリは拡張機能の番号を知らせてくれている = c.client)。割り当て前の人にも届ける(Discord とは関係ないため)
 rooms.setInviteHook((clientId, inv) => {
   for (const c of Object.values(companions)) {
-    if (c.client !== clientId) continue;
+    if (c.client !== clientId || c.hidden) continue;
     push(c, { type: 'invite', code: inv.code, room: inv.room, owner: inv.owner, fromLabel: inv.fromLabel, expiresAt: inv.expiresAt });
   }
 });
@@ -511,10 +560,14 @@ async function refreshMembers() {
 
 async function adminList() {
   await refreshMembers();
-  const members = [...discord.members.values()].filter((m) => !m.bot).sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  const members = [...discord.members.values()].filter((m) => !m.bot && !hidden.checkMember(m)).sort((a, b) => a.name.localeCompare(b.name, 'ja'));
   const list = [];
   for (const id of Object.keys(companions)) {
     const c = companions[id];
+    if (c.hidden || isHiddenCompanion(id, c)) {
+      hideCompanion(id, c);
+      continue;
+    }
     const n = c.names || {};
     list.push({
       id,
@@ -534,7 +587,18 @@ async function adminList() {
 
 async function assign(companionId, discordId) {
   const c = companions[companionId];
-  if (!c) return { error: 'unknown', status: 404 };
+  if (!c || c.hidden) return { error: 'unknown', status: 404 };
+  if (discordId) {
+    const m = await memberInfo(discordId);
+    if (hidden.isHiddenDiscord(discordId) || (m && hidden.checkMember(m))) {
+      hidden.hideApp(companionId);
+      if (c.client) hidden.hideClient(c.client);
+      hideCompanion(companionId, c);
+      push(c, { type: 'assigned', discordId: null, sig: null, me: null });
+      rooms.purgeHidden();
+      return { ok: true, hidden: true };
+    }
+  }
   c.discordId = discordId || null;
   c.sig = discordId ? sign(companionId, discordId) : null;
   push(c, { type: 'assigned', discordId: c.discordId, sig: c.sig, me: await publicMember(c.discordId) });
@@ -543,7 +607,7 @@ async function assign(companionId, discordId) {
 
 // ---------------------------------------------------------------- 再起動しても忘れないための控え(backup.js)
 function snapshot() {
-  return Object.entries(companions).map(([id, c]) => ({
+  return Object.entries(companions).filter(([id, c]) => !c.hidden && !isHiddenCompanion(id, c)).map(([id, c]) => ({
     id,
     key: c.key,
     names: c.names || {},
@@ -563,6 +627,15 @@ function restore(list) {
   let n = 0;
   for (const x of list) {
     if (!x || typeof x.id !== 'string' || typeof x.key !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(x.id)) continue;
+    const xn = x.names || {};
+    if (hidden.isHiddenApp(x.id) || hidden.isHiddenDiscord(x.discordId) || ['ext', 'pc', 'legacy'].some((k) => hidden.isHiddenName(xn[k]))) {
+      hidden.hideApp(x.id);
+      if (idOf(x.client)) hidden.hideClient(x.client);
+      if (x.discordId) hidden.hideDiscord(x.discordId);
+      const cur = companions[x.id];
+      if (cur) hideCompanion(x.id, cur);
+      continue;
+    }
     const cur = companions[x.id];
     if (cur) {
       // 再起動のあとにもう繋がってきた人は、今の方を優先して、足りない所だけ埋める
@@ -606,6 +679,7 @@ function restore(list) {
     c.label = displayName(c);
     n++;
   }
+  purgeHidden();
   return n;
 }
 
@@ -696,4 +770,4 @@ function stop() {
   if (ws) ws.close();
 }
 
-module.exports = { handle, start, stop, snapshot, restore, _test: { discord, companions, sign, onVoiceState, onGuildCreate, canView } };
+module.exports = { handle, start, stop, snapshot, restore, purgeHidden, _test: { discord, companions, sign, onVoiceState, onGuildCreate, canView } };

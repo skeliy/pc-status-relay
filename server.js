@@ -35,6 +35,7 @@
 //   MAX_PCS                登録できるPCの最大台数(デフォルト 10。荒らし対策の簡易上限)
 //   HISTORY_RETENTION_DAYS 履歴を何日分まで保持するか(デフォルト 7)
 //   HISTORY_MAX_SEGMENTS   PC1台あたり保持する履歴の最大件数(デフォルト 5000。メモリ保護用の簡易上限)
+//   HIDDEN_NAMES / HIDDEN_DISCORD_IDS  見せない人を足す(「,」区切り)。はな・ぎょどんは hidden.js に書いてある
 //
 // WRITE_TOKEN と VIEW_TOKEN を分けている理由:
 //   VIEW_TOKENは友達にも共有する前提なので、万一漏れても「なりすまして状態を書き込まれる」
@@ -56,6 +57,7 @@ const companions = require('./companions');
 const backup = require('./backup');
 const schedreq = require('./schedreq');
 const recap = require('./recap');
+const hidden = require('./hidden');
 
 const PORT = process.env.PORT || 3000;
 const WRITE_TOKEN = process.env.WRITE_TOKEN || '';
@@ -229,17 +231,43 @@ function readJsonBody(req, maxBytes, cb) {
   req.on('error', (e) => cb(e));
 }
 
+// 1週間の記録から、見せない人(hidden.js)の名前が入った Discord のタイトルを「Discord」にまとめる
+function publicWeekReports() {
+  const out = {};
+  const week = (w) => {
+    if (!w) return w;
+    const apps = (w.apps || []).map((a) => {
+      if (!a || !Array.isArray(a.titles)) return a;
+      const merged = new Map();
+      for (const t of a.titles) {
+        if (!Array.isArray(t)) continue;
+        const title = hidden.cleanTitle(a.exe, t[0]);
+        merged.set(title, (merged.get(title) || 0) + (Number(t[1]) || 0));
+      }
+      return Object.assign({}, a, { titles: Array.from(merged.entries()).sort((x, y) => y[1] - x[1]) });
+    });
+    return Object.assign({}, w, { apps });
+  };
+  for (const [id, r] of Object.entries(weekReports)) {
+    if (!r || hidden.isHiddenName(r.label)) continue;
+    out[id] = Object.assign({}, r, { current: week(r.current), previous: week(r.previous) });
+  }
+  return out;
+}
+
 function buildStatusSnapshot() {
   const now = Date.now();
   const pcs = {};
   for (const [id, s] of Object.entries(state)) {
+    if (hidden.isHiddenName(s.label)) continue; // 見せない人(hidden.js)の PC は出さない
     pcs[id] = {
       ...s,
+      status: s.isCustom ? s.status : hidden.cleanTitle(s.processName, s.status),
       online: now - s.lastSeen <= OFFLINE_THRESHOLD_MS,
       lastSeenSecondsAgo: Math.round((now - s.lastSeen) / 1000),
     };
   }
-  return { pcs, order: firstSeenOrder.slice(), serverTime: now };
+  return { pcs, order: firstSeenOrder.filter((id) => pcs[id] || !state[id]), serverTime: now };
 }
 
 // data(POSTされてきた内容)から履歴区間のキー・種別・表示名を決める。
@@ -633,7 +661,7 @@ const server = http.createServer((req, res) => {
       sendJson(res, 401, { error: 'unauthorized' });
       return;
     }
-    sendJson(res, 200, { pcs: weekReports, serverTime: Date.now() });
+    sendJson(res, 200, { pcs: publicWeekReports(), serverTime: Date.now() });
     return;
   }
 
