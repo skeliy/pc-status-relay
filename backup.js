@@ -16,7 +16,6 @@ const rooms = require('./rooms');
 const companions = require('./companions');
 const schedreq = require('./schedreq');
 const recap = require('./recap');
-const hidden = require('./hidden');
 
 const OWNER_TOKEN = process.env.OWNER_TOKEN || '';
 const KEY = OWNER_TOKEN ? crypto.createHash('sha256').update('pc-status-relay-backup:' + OWNER_TOKEN).digest() : null;
@@ -47,7 +46,7 @@ function open(blob) {
 }
 
 function current() {
-  return { v: 1, at: Date.now(), rooms: rooms.snapshot(), companions: companions.snapshot(), schedreq: schedreq.snapshot(), recap: recap.snapshot(), hidden: hidden.snapshot() };
+  return { v: 1, at: Date.now(), rooms: rooms.snapshot(), companions: companions.snapshot(), schedreq: schedreq.snapshot(), recap: recap.snapshot() };
 }
 
 // GET: 今の控えを渡す。まだ受け取っていない間は、空っぽの控えで上書きされないように渡さない
@@ -69,7 +68,6 @@ function restore(blob) {
   } catch (e) {
     return { error: 'bad-blob', status: 400 };
   }
-  hidden.restore(data && data.hidden); // 先に戻す(見せない人の記録を、ほかの控えから消すため)
   rooms.restore(data && data.rooms);
   const n = companions.restore(data && data.companions);
   schedreq.restore(data && data.schedreq);
