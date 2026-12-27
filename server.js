@@ -56,6 +56,8 @@ const companions = require('./companions');
 const backup = require('./backup');
 const schedreq = require('./schedreq');
 const recap = require('./recap');
+// おともカーソルの自動更新(新しい版の受け渡し)
+const otomo = require('./otomo');
 
 const PORT = process.env.PORT || 3000;
 const WRITE_TOKEN = process.env.WRITE_TOKEN || '';
@@ -822,6 +824,9 @@ const server = http.createServer((req, res) => {
   }
   // 月ごとの再生記録(Recap)。ページと読み出しはだれでも、書き込みはブリッジ(WRITE_TOKEN)だけ
   if (recap.handle(req, res, parsedUrl, { sendJson, sendHtml, sendPlain, readJsonBody, isWriteAuthorized })) {
+    return;
+  }
+  if (otomo.handle(req, res, parsedUrl)) {
     return;
   }
   if (backup.handle(req, res, parsedUrl, { sendJson, readJsonBody, isWriteAuthorized })) {
