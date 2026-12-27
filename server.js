@@ -56,8 +56,8 @@ const companions = require('./companions');
 const backup = require('./backup');
 const schedreq = require('./schedreq');
 const recap = require('./recap');
-// おともカーソルの自動更新(新しい版の受け渡し)
-const otomo = require('./otomo');
+// 配ったアプリ(おともカーソル、PopOut)の自動更新
+const appUpdates = require('./app_updates');
 
 const PORT = process.env.PORT || 3000;
 const WRITE_TOKEN = process.env.WRITE_TOKEN || '';
@@ -826,7 +826,7 @@ const server = http.createServer((req, res) => {
   if (recap.handle(req, res, parsedUrl, { sendJson, sendHtml, sendPlain, readJsonBody, isWriteAuthorized })) {
     return;
   }
-  if (otomo.handle(req, res, parsedUrl)) {
+  if (appUpdates.handle(req, res, parsedUrl)) {
     return;
   }
   if (backup.handle(req, res, parsedUrl, { sendJson, readJsonBody, isWriteAuthorized })) {
