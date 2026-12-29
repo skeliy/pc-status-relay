@@ -591,11 +591,14 @@ $('next').onclick = () => { if (!start) return; start = addDays(start, n); rende
 window.__hub = { appName, cleanTitle };
 renderAll();
 Promise.all([pollStatus(), pollWeek(), pollSched()]).then(() => { renderAll(); scrollToNow(); });
-setInterval(pollStatus, 5000);
-setInterval(pollWeek, 60000);
-setInterval(pollSched, 300000);
+// 見えていない間は取りに行かない(サーバーの通信量を減らすため)。戻ってきたらすぐ取り直す
+const seen = (f) => () => { if (!document.hidden) f(); };
+setInterval(seen(pollStatus), 5000);
+setInterval(seen(pollWeek), 60000);
+setInterval(seen(pollSched), 300000);
 pollReqs();
-setInterval(pollReqs, 60000);
+setInterval(seen(pollReqs), 60000);
+document.addEventListener('visibilitychange', seen(() => { pollStatus(); pollWeek(); pollSched(); pollReqs(); }));
 setInterval(() => { renderNow(); renderCal(); }, 60000);
 })();
 </script>

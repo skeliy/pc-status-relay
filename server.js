@@ -49,6 +49,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { URL } = require('url');
 const rooms = require('./rooms');
 // Listen Together アプリ(通話・ゲームの通知)と、Discord の通話の見張り
@@ -157,24 +158,37 @@ const history = Object.create(null);
 // AFK中・カスタムステータス中はタイトルの内訳を取らない(意味が薄いため)。
 const titleHistory = Object.create(null);
 
+// 大きい返事は圧縮して送る(Render の無料枠は、送信が月 5GB までのため)。
+// 圧縮を受け取れると言ってきた相手にだけ使う
+function packed(res, text, headers) {
+  const accept = String((res.req && res.req.headers['accept-encoding']) || '');
+  if (text.length < 1024 || !/\bgzip\b/.test(accept)) return text;
+  headers['Content-Encoding'] = 'gzip';
+  headers['Vary'] = 'Accept-Encoding';
+  return zlib.gzipSync(text);
+}
+
 function sendJson(res, statusCode, obj) {
-  const body = JSON.stringify(obj);
-  res.writeHead(statusCode, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Cache-Control': 'no-store',
-  });
+  };
+  const body = packed(res, JSON.stringify(obj), headers);
+  res.writeHead(statusCode, headers);
   res.end(body);
 }
 
 function sendHtml(res, statusCode, html) {
-  res.writeHead(statusCode, {
+  const headers = {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
-  });
-  res.end(html);
+  };
+  const body = packed(res, html, headers);
+  res.writeHead(statusCode, headers);
+  res.end(body);
 }
 
 function sendPlain(res, statusCode, text) {
