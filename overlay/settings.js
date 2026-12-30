@@ -106,6 +106,9 @@
     input.addEventListener('change', () => window.settingsApi.set({ [key]: input.checked }));
   }
 
+  // skeliy's toolsから使っている時は、起動時に始めるかはskeliy's toolsで決める
+  if (new URLSearchParams(location.search).get('hub') === '1') document.getElementById('autoStartRow').style.display = 'none';
+
   const select = document.getElementById('displayId');
   for (const d of displays) {
     const option = document.createElement('option');

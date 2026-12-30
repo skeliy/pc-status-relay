@@ -24,6 +24,9 @@ const ASK_TIMEOUT_MS = 15 * 1000;
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_CACHED_SONGS = 30;
 const TEST_MODE = process.argv.includes('--test-mode');
+// 「skeliy's tools」が入っている PC では、アイコン・起動時の登録・拡張機能の更新を、skeliy's toolsに任せる
+const hubHere = () => process.platform === 'win32' && !!process.env.LOCALAPPDATA && fs.existsSync(path.join(process.env.LOCALAPPDATA, 'SkeliysTools', 'SkeliysTools.exe'));
+let HUB = hubHere();
 
 let ja = process.env.LYRICS_OVERLAY_LANG === 'ja'; // Windows の言語は、起動の準備ができてから読む
 const T = (j, e) => (ja ? j : e);
@@ -107,7 +110,7 @@ function saveSettings() {
 
 function applyAutoStart() {
   if (TEST_MODE || process.platform !== 'win32' || !app.isPackaged) return;
-  app.setLoginItemSettings({ openAtLogin: settings.autoStart, name: 'LyricsOverlay' });
+  app.setLoginItemSettings({ openAtLogin: settings.autoStart && !HUB, name: 'LyricsOverlay' });
 }
 
 // ---- 透明なウィンドウ ----
@@ -428,6 +431,11 @@ function startServer() {
       }
       if (req.url === '/tick') return reply(200, handleTick(body));
       if (req.url === '/state') return reply(200, { ok: true, enabled: settings.enabled, features: ['notify'], notify: notifier ? notifier.state() : null });
+      if (req.url === '/quit') {
+        // skeliy's toolsから止められた時。返事を送り終えてから終わる
+        res.on('finish', () => app.quit());
+        return reply(200, { ok: true });
+      }
       if (req.url === '/open-settings') {
         // 窓を作るのに時間がかかっても拡張機能を待たせないよう、先に返事をする
         reply(200, { ok: true });
@@ -569,7 +577,7 @@ function openSettings() {
   });
   settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWin.webContents.on('will-navigate', (e) => e.preventDefault());
-  settingsWin.loadFile(path.join(__dirname, 'settings.html'), { query: { lang: ja ? 'ja' : 'en' } });
+  settingsWin.loadFile(path.join(__dirname, 'settings.html'), { query: { lang: ja ? 'ja' : 'en', ...(HUB ? { hub: '1' } : {}) } });
   previewing = true;
   sendOverlay('preview', true);
   settingsWin.on('closed', () => {
@@ -736,7 +744,16 @@ if (!TEST_MODE && !app.requestSingleInstanceLock()) {
       }
     }
     createOverlay();
-    if (!TEST_MODE) createTray();
+    if (!TEST_MODE && !HUB) createTray();
+    // 後から skeliy's tools が入った時は、アイコンが2つ並ばないように自分のを消す(外された時は、また出す)
+    if (!TEST_MODE && process.platform === 'win32') setInterval(() => {
+      const now = hubHere();
+      if (now === HUB) return;
+      HUB = now;
+      if (HUB && tray) { tray.destroy(); tray = null; }
+      if (!HUB && !tray) createTray();
+      applyAutoStart();
+    }, 5000);
     startServer();
     notifier = createNotifier({ app, BrowserWindow, screen, ipcMain, getSettings: () => settings, appLang: () => (ja ? 'ja' : 'en'), dir: __dirname, testMode: TEST_MODE });
     notifier.start();
@@ -751,7 +768,7 @@ if (!TEST_MODE && !app.requestSingleInstanceLock()) {
     setTimeout(checkForUpdate, 20000);
     setInterval(checkForUpdate, UPDATE_EVERY_MS);
     // 拡張機能の更新(Windows Defender に止められる古いタスクの代わり)
-    if (!TEST_MODE && app.isPackaged && process.platform === 'win32') {
+    if (!TEST_MODE && !HUB && app.isPackaged && process.platform === 'win32') {
       createExtUpdater({ log: (m) => console.error(m) }).start();
     }
     if (process.argv.includes('--settings') || wantsSettings(process.argv)) openSettings();

@@ -446,12 +446,23 @@ def main_loop(config):
     tracker.import_state(previous.get("tracker"))
     register_lyrics_install_link()
 
+    # skeliy's tools(ツールをまとめたアプリ)との連絡。tray_icon.py がまだ届いていない間は使えないだけにする
+    try:
+        from tray_icon import open_schedule, quit_agent, remember_agent
+
+        remember_agent()
+    except Exception as e:
+        print(f"[skeliy's tools] 連絡の準備ができませんでした: {e}")
+        open_schedule, quit_agent = (lambda config: False), None
+
     for attempt in range(20):  # 再起動直後は古いプロセスがまだポートを使っていることがあるので少し粘る
         try:
             start_local_ui_server(
                 override,
                 config["local_ui_port"],
                 whoami={"label": config.get("pc_label") or config.get("pc_id"), "pc": config.get("pc_id")},
+                open_schedule=lambda: open_schedule(config),
+                quit_agent=quit_agent,
             )
             print(
                 f"[カスタムステータス設定] http://127.0.0.1:{config['local_ui_port']}/ "

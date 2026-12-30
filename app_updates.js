@@ -1,87 +1,88 @@
-// 配ったアプリの自動更新(おともカーソル、PopOut)
+// 1つずつ配っていたアプリ(おともカーソル、PopOut、Steamおとく)を、「skeliy's tools」へ入れ替えるための案内
 //
-//   配ったアプリは GET /<アプリ>/live につなぎっぱなしにして、新しい版の知らせを待つ。
-//   作者の PC で新しい版が動き始めると、このサーバーがまだ持っていないので「send」と頼み、
-//   アプリが自分の exe を PUT /<アプリ>/app で届ける。届いたらすぐ、待っている全員に「new 版番号」と知らせる。
-//   受け取った側は GET /<アプリ>/app で取りに来る。
+//   今の更新は、skeliy's toolsが GitHub の release ブランチを直接見て行う。このサーバーは使わない。
+//   ここに来るのは、まだ入れ替わっていない前のアプリだけ。前のアプリは GET /<アプリ>/live につないで
+//   「new 版番号」を待ち、GET /<アプリ>/app で exe を取りに来る。そこで、skeliy's toolsの exe を渡す。
 //
-//   合言葉は使わない。exe の末尾の署名(作者だけが持つ鍵)が正しく、今より新しい版だけを受け取るので、
-//   だれが届けても中身は作者のもの。アプリの側でも、もう一度同じ署名を確かめてから入れ替える。
-//   署名の目印はアプリごとに違うので、別のアプリの exe が紛れ込むことはない。
-//   メモリにだけ置く。再起動で消えても、最新の版を動かしているだれかのアプリがまた届ける。
+//   通信量を減らすため、exe の中身はここから送らず、GitHub の場所を教えるだけにする(302)。
+//   1人あたりの送信は、案内と合わせて数百バイトになる。前のように exe をこのサーバーに預かることもしない。
 //
-//   アプリを増やす時は、いちばん下の APPS に、名前と8文字の目印を足す。
+//   同じ PC に前のアプリが2つ以上入っていても、受け取るのは1回だけにする。1つ目に案内したら、同じ IP の
+//   ほかのアプリへの案内は少し待つ。その間に、skeliy's toolsがほかのアプリも取り込んで終わらせる。
+//
+//   アプリの側は、作者の署名が付いた、今より新しい番号の版だけを受け取る。渡す exe には、アプリごとの目印と
+//   番号 60000(6.0.0)で署名してある。場所は app_release.json に書く(skeliys-tools の release.py が作る)。
 
-const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
-const KEY = crypto.createPublicKey(process.env.OTOMO_PUBLIC_KEY || `-----BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEchUSLHXdhqX3oFKC3QSD3khhm+tJ
-5LDf1QXBuOx9MCZVevnLYfQ0TSsiy0PVbj1Rp4xM0aoPeMp9KKlu/NVeoQ==
------END PUBLIC KEY-----`);
-const TAIL = 8 + 4 + 64;
-const MAX_SIZE = 8 * 1024 * 1024;
-const BEAT_MS = 25 * 1000;           // つながっていることを確かめる1文字を送る間隔
-const LIFE_MS = 45 * 60 * 1000;      // 1本のつながりの長さ(切れたらアプリがつなぎ直す)
+const BEAT_MS = 50 * 1000;           // つながっていることを確かめる1文字を送る間隔(アプリは70秒待つと切る)
+const LIFE_MS = 6 * 60 * 60 * 1000;  // 1本のつながりの長さ(切れたらアプリがつなぎ直す)
+const HOLD_MS = 10 * 60 * 1000;      // 同じ IP のほかのアプリへの案内を待たせる時間
+const RETELL_MS = 60 * 60 * 1000;    // うまく受け取れなかったアプリに、もう一度案内するまでの時間
 const MAX_LISTENERS = 600;
 const PER_IP = 12;
-const ASK_MS = 20 * 1000;            // 「send」と頼んだら、次の人に頼むまで待つ時間
-const DOWNLOADS_PER_HOUR = 20;       // 同じ IP から
+
+function load(file) {
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const files = {};
+    for (const [k, v] of Object.entries(j.files || {})) if (/^https:\/\/raw\.githubusercontent\.com\/skeliy\//.test(v)) files[k] = v;
+    return { version: Number(j.version) || 0, files };
+  } catch (e) {
+    return { version: 0, files: {} };
+  }
+}
 
 function ipOf(req) {
   return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 }
 
-function plain(res, status, text) {
-  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+function plain(res, status, text, more = {}) {
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...more });
   res.end(text);
 }
 
-function channel(name, mark) {
-  const magic = Buffer.from(mark);
-  let app = { version: 0, data: null };
-  let askedAt = 0;
-  let receiving = 0;
-  const listeners = new Set();         // { res, version, ip, until }
-  const downloads = new Map();         // ip -> [時刻]
+function create({ file = path.join(__dirname, 'app_release.json'), now = Date.now, beat = BEAT_MS } = {}) {
+  const release = load(file);
+  const listeners = new Set();       // { res, name, version, ip, until, toldAt }
+  const told = new Map();            // ip -> { name, at } … 最後にどのアプリに案内したか
 
-  function versionOf(buf) {
-    if (buf.length < 1024 + TAIL || buf.length > MAX_SIZE || buf[0] !== 0x4d || buf[1] !== 0x5a) return 0;
-    const at = buf.length - TAIL;
-    if (!buf.subarray(at, at + 8).equals(magic)) return 0;
-    const ok = crypto.verify('sha256', buf.subarray(0, buf.length - 64), { key: KEY, dsaEncoding: 'ieee-p1363' }, buf.subarray(buf.length - 64));
-    return ok ? buf.readUInt32LE(at + 8) : 0;
-  }
-
-  // 知らせの1行。Windows の受け取りの部品は、次のかたまりが来るまで直前の行を渡さないことがあるので、すぐ後に空の行を続ける
+  // Windows の受け取りの部品は、次のかたまりが来るまで直前の行を渡さないことがあるので、すぐ後に空の行を続ける
   function say(l, text) {
     l.res.write(`${text}\n`);
-    for (const ms of [40, 400]) setTimeout(() => { if (listeners.has(l)) l.res.write('\n'); }, ms);
+    for (const ms of [40, 400]) setTimeout(() => { if (listeners.has(l)) l.res.write('\n'); }, ms).unref();
   }
 
-  // この人の版を見て、必要なことを1行だけ伝える
   function tell(l) {
-    if (app.version > l.version) say(l, `new ${app.version}`);
-    else if (app.version < l.version && Date.now() - askedAt > ASK_MS) { askedAt = Date.now(); say(l, 'send'); }
+    if (!release.files[l.name] || release.version <= l.version) return;
+    const t = now();
+    if (l.toldAt && t - l.toldAt < RETELL_MS) return;
+    const last = told.get(l.ip);
+    if (last && last.name !== l.name && t - last.at < HOLD_MS) return;
+    told.set(l.ip, { name: l.name, at: t });
+    l.toldAt = t;
+    say(l, `new ${release.version}`);
   }
 
-  setInterval(() => {
-    const now = Date.now();
+  function tick() {
+    const t = now();
     for (const l of listeners) {
-      if (now > l.until) { l.res.end(); listeners.delete(l); continue; }
+      if (t > l.until) { l.res.end(); listeners.delete(l); continue; }
       l.res.write('\n');
-      if (app.version < l.version) tell(l);
+      tell(l);
     }
-    for (const [ip, list] of downloads) if (!list.some((t) => now - t < 3600e3)) downloads.delete(ip);
-  }, BEAT_MS).unref();
+    for (const [ip, x] of told) if (t - x.at > HOLD_MS) told.delete(ip);
+  }
+  setInterval(tick, beat).unref();
 
-  function live(req, res, url) {
-    const version = Number(url.searchParams.get('v')) || 0;
+  function live(req, res, url, name) {
     const ip = ipOf(req);
     let same = 0;
     for (const l of listeners) if (l.ip === ip) same += 1;
     if (listeners.size >= MAX_LISTENERS || same >= PER_IP) { plain(res, 503, 'busy'); return; }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
-    const l = { res, version, ip, until: Date.now() + LIFE_MS * (0.8 + 0.4 * Math.random()) };
+    const l = { res, name, version: Number(url.searchParams.get('v')) || 0, ip, until: now() + LIFE_MS * (0.8 + 0.4 * Math.random()), toldAt: 0 };
     listeners.add(l);
     res.on('close', () => listeners.delete(l));
     res.on('error', () => listeners.delete(l));
@@ -89,55 +90,22 @@ function channel(name, mark) {
     tell(l);
   }
 
-  function receive(req, res) {
-    const size = Number(req.headers['content-length']) || 0;
-    if (size < 1024 || size > MAX_SIZE || receiving >= 2) { req.resume(); plain(res, 413, 'no'); return; }
-    receiving += 1;
-    const parts = [];
-    let got = 0;
-    let over = false;
-    const done = () => { if (!over) { over = true; receiving -= 1; clearTimeout(timer); } };
-    const timer = setTimeout(() => req.destroy(), 60 * 1000);
-    req.on('data', (c) => { got += c.length; if (got > size) req.destroy(); else parts.push(c); });
-    req.on('close', done);
-    req.on('error', done);
-    req.on('end', () => {
-      done();
-      const data = Buffer.concat(parts);
-      const version = versionOf(data);
-      if (!version) { plain(res, 403, 'bad signature'); return; }
-      if (version > app.version) {
-        app = { version, data };
-        askedAt = 0;
-        console.log(`${name}: version ${version} (${data.length} bytes), ${listeners.size} listening`);
-        for (const l of listeners) if (l.version < version) tell(l);
-      }
-      plain(res, 200, String(app.version));
-    });
-  }
-
-  function give(req, res) {
-    if (!app.data) { plain(res, 404, 'none'); return; }
-    const ip = ipOf(req);
-    const list = (downloads.get(ip) || []).filter((t) => Date.now() - t < 3600e3);
-    if (list.length >= DOWNLOADS_PER_HOUR) { plain(res, 429, 'later'); return; }
-    list.push(Date.now());
-    downloads.set(ip, list);
-    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': app.data.length, 'Cache-Control': 'no-store, no-transform' });
-    res.end(app.data);
-  }
-
   function handle(req, res, url) {
-    if (url.pathname === `/${name}/live` && req.method === 'GET') { live(req, res, url); return true; }
-    if (url.pathname === `/${name}/app` && req.method === 'PUT') { receive(req, res); return true; }
-    if (url.pathname === `/${name}/app` && req.method === 'GET') { give(req, res); return true; }
-    if (url.pathname === `/${name}/version` && req.method === 'GET') { plain(res, 200, String(app.version)); return true; }
-    return false;
+    const m = /^\/(otomo|popout|steamotoku)\/(live|app|version)$/.exec(url.pathname);
+    if (!m) return false;
+    const [, name, what] = m;
+    if (what === 'live' && req.method === 'GET') live(req, res, url, name);
+    else if (what === 'app' && req.method === 'GET') {
+      if (release.files[name]) plain(res, 302, '', { Location: release.files[name] });
+      else plain(res, 404, 'none');
+    } else if (what === 'app' && req.method === 'PUT') { plain(res, 410, 'moved', { Connection: 'close' }); req.destroy(); }
+    else if (what === 'version' && req.method === 'GET') plain(res, 200, String(release.files[name] ? release.version : 0));
+    else plain(res, 405, 'method');
+    return true;
   }
 
-  return { handle, versionOf };
+  return { handle, tick, told, listeners };
 }
 
-const APPS = [channel('otomo', 'OTOMOSG1'), channel('popout', 'POPOUTS1')];
-
-module.exports = { handle: (req, res, url) => APPS.some((a) => a.handle(req, res, url)) };
+let one = null;
+module.exports = { create, handle: (req, res, url) => (one || (one = create())).handle(req, res, url) };

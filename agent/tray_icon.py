@@ -3,7 +3,8 @@
 タスクバー右下(システムトレイ、時計の近く)に小さなアイコンを常駐させ、
 クリックだけでダッシュボードやカスタムステータス設定画面をすぐ開けるようにするモジュール。
 
-・左クリック(またはダブルクリック) → ダッシュボードを開く(config.jsonにdashboard_urlを
+・左クリック(またはダブルクリック) → skeliy's tools が入っていれば、その画面を開く。
+  なければダッシュボードを開く(config.jsonにdashboard_urlを
   設定していない場合は、中継サーバーから閲覧用の URL をもらって開く。中継サーバーに
   繋がらない時だけ、このPC自身のカスタムステータス設定画面を開く)
 ・右クリック → メニュー(ダッシュボードを開く/カスタムステータス設定を開く/
@@ -78,6 +79,104 @@ def fetch_dashboard_url(config, timeout=8):
         return base + path
     except Exception:
         return None
+
+
+TOOLS_ICON_MARK = "SkeliysTools.AgentIcon"   # skeliy's tools は、これがある間は自分のアイコンを出さない
+
+
+def find_tools_app():
+    """skeliy's tools(ツールをまとめたアプリ)の場所。入っていなければ None。"""
+    base = os.environ.get("LOCALAPPDATA", "")
+    path = os.path.join(base, "SkeliysTools", "SkeliysTools.exe")
+    return path if base and os.path.isfile(path) else None
+
+
+def open_tools_app():
+    """skeliy's tools の画面を開く。もう動いていれば、その画面が前に出る。開けなければ False。"""
+    path = find_tools_app()
+    if not path:
+        return False
+    try:
+        subprocess.Popen([path, "--show"], cwd=os.path.dirname(path))
+        return True
+    except OSError as e:
+        print(f"[トレイアイコン] skeliy's tools を開けませんでした: {e}")
+        return False
+
+
+def remember_agent():
+    """skeliy's tools が、止まっている PC Status を始められるように、始め方をレジストリに書いておく。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import winreg
+
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        if not os.path.isfile(exe):
+            exe = sys.executable
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent.py")
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\SkeliysTools") as key:
+            winreg.SetValueEx(key, "agent", 0, winreg.REG_SZ, f"{exe}|{script}")
+    except OSError as e:
+        print(f"[skeliy's tools] 始め方を書けませんでした: {e}")
+
+
+def _hold_icon_mark():
+    """アイコンを出している間だけ持つ印。このプログラムが終わると、Windows が自動で消す。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        create = ctypes.windll.kernel32.CreateMutexW
+        create.restype = ctypes.c_void_p
+        return create(None, False, TOOLS_ICON_MARK)
+    except Exception:
+        return None
+
+
+_shown = {"icon": None}
+
+
+def quit_agent():
+    """skeliy's tools の画面のスイッチから止められた時。右下のアイコンを残さずに終わる。"""
+    try:
+        if _shown["icon"] is not None:
+            _shown["icon"].stop()
+            time.sleep(0.3)
+    except Exception:
+        pass
+    os._exit(0)
+
+
+def _follow_tools(icon, label):
+    """skeliy's tools が入っている間は、そのアプリのアイコンとして名前も合わせる。"""
+    while True:
+        title = "skeliy's tools" if find_tools_app() else label
+        try:
+            if icon.title != title:
+                icon.title = title
+        except Exception:
+            pass
+        time.sleep(10)
+
+
+def open_schedule(config, opener=webbrowser.open, get=None):
+    """予定表(ハブ)をブラウザーで開く。サーバーにつながらない時は、開かずに False を返す。"""
+    url = (config.get("dashboard_url") or "").strip() or fetch_dashboard_url(config)
+    if not url:
+        return False
+    try:
+        if get is None:
+            import requests
+
+            get = requests.get
+        if get(url, timeout=15).status_code >= 400:
+            return False
+    except Exception:
+        return False
+    opener(url)
+    return True
 
 
 def local_ui_url(config):
@@ -217,6 +316,11 @@ def start_tray_icon(config, music=None, run=True):
 
     fetched = {"url": None}
 
+    def open_main(icon=None, item=None):
+        # アイコンを押した時: skeliy's tools があればその画面(いちばん上に予定表)、なければ今まで通り予定表
+        if not open_tools_app():
+            open_dashboard()
+
     def open_dashboard(icon=None, item=None):
         if (config.get("dashboard_url") or "").strip():
             webbrowser.open(dashboard_target_url(config))
@@ -241,7 +345,9 @@ def start_tray_icon(config, music=None, run=True):
         os._exit(0)
 
     items = [
-        pystray.MenuItem("ダッシュボードを開く", open_dashboard, default=True),
+        # 押した時の動き。skeliy's tools が後から入ることもあるので、文字も動きも押すたびに決める
+        pystray.MenuItem(lambda item: "skeliy's tools を開く" if find_tools_app() else "予定表を開く", open_main, default=True),
+        pystray.MenuItem("予定表を開く", open_dashboard, visible=lambda item: bool(find_tools_app())),
         pystray.MenuItem("カスタムステータス設定を開く", open_local_ui),
     ]
     if music is not None:
@@ -251,7 +357,7 @@ def start_tray_icon(config, music=None, run=True):
         items.append(pystray.MenuItem(
             "Discordの背景を変える",
             lambda icon, item: threading.Thread(target=open_background_tool, args=(config,), daemon=True).start()))
-    items += [pystray.Menu.SEPARATOR, pystray.MenuItem("終了", quit_app)]
+    items += [pystray.Menu.SEPARATOR, pystray.MenuItem(lambda item: "PC Statusを終了" if find_tools_app() else "終了", quit_app)]
     menu = pystray.Menu(*items)
 
     frames = None
@@ -283,4 +389,7 @@ def start_tray_icon(config, music=None, run=True):
 
     thread = threading.Thread(target=icon.run, daemon=True)
     thread.start()
+    icon.tools_mark = _hold_icon_mark()
+    _shown["icon"] = icon
+    threading.Thread(target=_follow_tools, args=(icon, config.get("pc_label", "PCステータス")), daemon=True).start()
     return icon

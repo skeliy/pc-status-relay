@@ -1,0 +1,8 @@
+{
+  "version": 60000,
+  "files": {
+    "otomo": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-otomo-60000.bin",
+    "popout": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-popout-60000.bin",
+    "steamotoku": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-steamotoku-60000.bin"
+  }
+}

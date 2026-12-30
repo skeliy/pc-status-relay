@@ -143,7 +143,7 @@ def _page_html(override, message=None):
 </html>"""
 
 
-def make_handler(override, whoami=None):
+def make_handler(override, whoami=None, open_schedule=None, quit_agent=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass  # コンソールを静かに保つ
@@ -185,6 +185,26 @@ def make_handler(override, whoami=None):
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0") or "0")
             raw = self.rfile.read(length) if length else b""
+            if self.path.rstrip("/") in ("/open-schedule", "/quit"):
+                # skeliy's tools の「スケジュール」と「PC Status」のスイッチから。
+                # ふつうのWebページからは送れない見出しがある時だけ受け付ける
+                quitting = self.path.rstrip("/") == "/quit"
+                host = (self.headers.get("Host") or "").split(":")[0].lower()
+                if self.headers.get("X-Skeliys-Tools") != "1" or self.headers.get("Origin") or host not in ("127.0.0.1", "localhost") or not (quit_agent if quitting else open_schedule):
+                    self._write_html("<p>not found</p>", status=404)
+                    return
+                if quitting:
+                    self._write_html("ok")
+                    threading.Timer(0.3, quit_agent).start()   # 返事を送り終えてから終わる
+                    return
+                ok = False
+                try:
+                    ok = bool(open_schedule())
+                except Exception as e:
+                    print(f"[予定表] 開けませんでした: {e}")
+                self._write_html("ok" if ok else "unavailable", status=200 if ok else 503)
+                return
+
             fields = parse_qs(raw.decode("utf-8"))
 
             if self.path.rstrip("/") == "/set":
@@ -208,10 +228,12 @@ def make_handler(override, whoami=None):
     return Handler
 
 
-def start_local_ui_server(override, port: int, host: str = "127.0.0.1", whoami=None):
+def start_local_ui_server(override, port: int, host: str = "127.0.0.1", whoami=None, open_schedule=None, quit_agent=None):
     """バックグラウンドスレッドでローカルUIサーバーを起動して返す(ThreadingHTTPServerインスタンス)。
-    whoami: {"label": PC の名前, "pc": PC の番号}。渡すと GET /whoami で答える"""
-    handler_cls = make_handler(override, whoami)
+    whoami: {"label": PC の名前, "pc": PC の番号}。渡すと GET /whoami で答える
+    open_schedule: 予定表を開く関数。渡すと、skeliy's tools から POST /open-schedule で開ける
+    quit_agent: このプログラムを終わらせる関数。渡すと、skeliy's tools から POST /quit で止められる"""
+    handler_cls = make_handler(override, whoami, open_schedule, quit_agent)
     httpd = ThreadingHTTPServer((host, port), handler_cls)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
