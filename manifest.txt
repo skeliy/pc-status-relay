@@ -1,12 +1,12 @@
-5bf488c98df12468e604f7bd752af34cea02ab66bc2b1870f63390ee08b01791c736e91d5f2686433a97ecf3a0d8e3e991596586b55d534fbc797a497bbe21ae
+8a3e5a332421723f26605bbba05ee964e4898283507b8d8e4e0c88f74f1df465c44b5acc5b7e2a637d2d3ba19065254f079d64974da2da594a3310d87adfc2af
 {
- "seq": 1,
+ "seq": 2,
  "tools": {
   "hub": {
-   "v": "6.0.0",
-   "file": "files/hub-6.0.0-fb6d0fe9.bin",
-   "size": 1185280,
-   "sha256": "fb6d0fe9d2749e37d1b2739cf5153d2653a916c69cd74561b367520df87ad6ea"
+   "v": "6.0.1",
+   "file": "files/hub-6.0.1-6d5aee4b.bin",
+   "size": 1674240,
+   "sha256": "6d5aee4b9f32efcee4754f14139cf49f3633e1396d4f7e2367353db467522d98"
   },
   "popout": {
    "v": "1.6.0",
