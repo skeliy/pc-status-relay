@@ -286,6 +286,13 @@ def load_custom_frames(path):
         return None
 
 
+def _twice_as_fast(frames):
+    """元の GIF の2倍の速さにする。細かいコマは1つおきに飛ばすので、書き換える回数は増えない。"""
+    if len(frames) >= 4 and all(sec <= 0.1 for _, sec in frames):
+        return frames[::2]
+    return [(im, max(sec / 2, 0.05)) for im, sec in frames]
+
+
 def _animate(icon, frames):
     """GIF のコマを順番にアイコンへ入れていく(ずっと繰り返す)。"""
     set_icon = lambda im: setattr(icon, "icon", im)
@@ -376,7 +383,7 @@ def start_tray_icon(config, music=None, run=True):
     )
 
     if frames and len(frames) > 1:
-        threading.Thread(target=_animate, args=(icon, frames), name="tray-anim", daemon=True).start()
+        threading.Thread(target=_animate, args=(icon, _twice_as_fast(frames)), name="tray-anim", daemon=True).start()
 
     if not run:
         try:   # Mac: Dock にアイコンを出さず、メニューバーだけに出す
