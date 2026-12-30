@@ -1,24 +1,30 @@
-8a3e5a332421723f26605bbba05ee964e4898283507b8d8e4e0c88f74f1df465c44b5acc5b7e2a637d2d3ba19065254f079d64974da2da594a3310d87adfc2af
+474f7ba1a82a966e9e0550171aa0c803027c69635c4d1443b05f69dcdaf234bef720ced5e0a6a8e67b47c40293a764e34ac2992b8b3df11f53733f190421378c
 {
- "seq": 2,
+ "seq": 3,
  "tools": {
   "hub": {
-   "v": "6.0.1",
-   "file": "files/hub-6.0.1-6d5aee4b.bin",
-   "size": 1674240,
-   "sha256": "6d5aee4b9f32efcee4754f14139cf49f3633e1396d4f7e2367353db467522d98"
+   "v": "6.2.3",
+   "file": "files/hub-6.2.3-ef5e5d6e.bin",
+   "size": 1696768,
+   "sha256": "ef5e5d6ee24673bfdf24ef67bf5926abb12ec518d01f71a446d3076360ac20a0"
   },
   "popout": {
-   "v": "1.6.0",
-   "file": "files/popout-1.6.0-d6089934.bin",
-   "size": 637516,
-   "sha256": "d6089934df2ab44eb300336b6f14f23910bb5c67ba765f18e868dc419622f2d4"
+   "v": "1.7.1",
+   "file": "files/popout-1.7.1-5ddb534e.bin",
+   "size": 653900,
+   "sha256": "5ddb534e0e6f8719af714c71d9f80d5b1438c5d1e722d5c3a3579741aa2a0f30"
   },
   "otomo": {
    "v": "5.4.4",
    "file": "files/otomo-5.4.4-62268375.bin",
    "size": 1117696,
    "sha256": "62268375ca911bff2db07cfaccef158b17713f2ba608de6f75af5410f9eb1777"
+  },
+  "phone": {
+   "v": "1.0.0",
+   "file": "files/phone-1.0.0-32e69ba6.bin",
+   "size": 2644992,
+   "sha256": "32e69ba651526df81b994906b5f5d38dd8181ea2b0f4c3fbb6d9b0ea0bc3f93b"
   }
  }
 }
