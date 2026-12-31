@@ -347,6 +347,28 @@ pub fn zoom_by(hwnd: HWND, factor: f64) {
     }
 }
 
+/// Where a client point lies in the picture, 0..1 from its top left corner (outside that range when
+/// it is beside the picture). `None` before the first frame. Only for the window's own thread.
+/// Added for skeliy's tools (control from the PC), 2026-12-31.
+pub fn picture_point(hwnd: HWND, x: i32, y: i32) -> Option<(f64, f64)> {
+    // SAFETY: called from this window's procedure, which owns the state behind the user pointer.
+    unsafe {
+        let st = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WndState;
+        if st.is_null() {
+            return None;
+        }
+        let (vw, vh) = video_size(&*st)?;
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client).ok()?;
+        if client.right <= 0 || client.bottom <= 0 {
+            return None;
+        }
+        let r = letterbox(vw as u32, vh as u32, client.right as u32, client.bottom as u32);
+        let (w, h) = (f64::from((r.right - r.left).max(1)), f64::from((r.bottom - r.top).max(1)));
+        Some((f64::from(x - r.left) / w, f64::from(y - r.top) / h))
+    }
+}
+
 /// Client size with the picture's proportions for a dragged edge (WMSZ_*): the side being dragged
 /// decides, and a corner follows whichever side asks for the larger picture. It never outgrows
 /// `max` (Windows would cut one side only).
@@ -2507,6 +2529,11 @@ mod tests {
             SendMessageW(hwnd, WM_APP_FIT, Some(WPARAM(0)), Some(LPARAM(0)));
             let first = size();
             assert!(same(first), "{first:?}");
+            // The user pointer belongs to the other thread, which is idle here.
+            let mid = picture_point(hwnd, first.0 / 2, first.1 / 2).unwrap();
+            assert!((mid.0 - 0.5).abs() < 0.01 && (mid.1 - 0.5).abs() < 0.01, "{mid:?}");
+            let edge = picture_point(hwnd, first.0, 0).unwrap();
+            assert!((edge.0 - 1.0).abs() < 0.01 && edge.1.abs() < 0.01, "{edge:?}");
             let mut r = RECT::default();
             GetWindowRect(hwnd, &mut r).unwrap();
             let before = r;

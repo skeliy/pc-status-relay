@@ -31,7 +31,24 @@ static STATE: AtomicU32 = AtomicU32::new(OFF);
 static ON: AtomicBool = AtomicBool::new(false);
 static TX: OnceLock<Mutex<mpsc::Sender<In>>> = OnceLock::new();
 
-pub enum In { Move(i32, i32), Buttons(u8), Wheel(i32), Keys([u8; 8]), Wake }
+/// 本人が「PCのカーソルに合わせる」を選んでいるか（初めはオン）と、iPhone が位置の形を受け取っているか
+static WISH: AtomicBool = AtomicBool::new(true);
+static SPOT: AtomicBool = AtomicBool::new(false);
+static RENEW: AtomicBool = AtomicBool::new(false);
+/// 前の形で登録したままの iPhone なので、登録のやり直しが要る（様子の番号ではなく、知らせるための番号）
+pub const TELL_RENEW: u32 = 100;
+
+/// Move と Buttons は動いた量を送る時、At と Press は位置を送る時に使う
+pub enum In { Move(i32, i32), Buttons(u8), At(f64, f64), Press(u8), Wheel(i32), Keys([u8; 8]), Wake }
+pub fn wish(on: bool) { WISH.store(on, Ordering::Relaxed); send(In::Wake); }
+pub fn wished() -> bool { WISH.load(Ordering::Relaxed) }
+pub fn renew() -> bool { RENEW.load(Ordering::Relaxed) }
+/// 白い丸を、PCのカーソルと同じ所へ動かせるか
+pub fn follow() -> bool { ready() && wished() && SPOT.load(Ordering::Relaxed) }
+/// 位置を送ってから押すまでの間。iPhone は、ボタンが変わるデータの中の位置を見ないうえ、丸が着くまで少しかかる
+const SETTLE: Duration = Duration::from_millis(60);
+/// 押した・離したを、iPhone が取りこぼさないための間
+const PRESS: Duration = Duration::from_millis(32);
 pub fn state() -> u32 { STATE.load(Ordering::Relaxed) }
 pub fn ready() -> bool { state() == READY }
 pub fn send(i: In) { if let Some(t) = TX.get() { let _ = t.lock().unwrap().send(i); } }
@@ -144,7 +161,7 @@ impl Report {
             send(In::Wake);
             Ok(())
         }))?;
-        // この通知が、説明書のどちらの番号のデータか（1 = キーボード、2 = マウス）
+        // この通知が、説明書のどちらの番号のデータか（1 = キーボード、2 = 動いた量のマウス、7 = 位置のマウス）
         let p = GattLocalDescriptorParameters::new()?;
         p.SetReadProtectionLevel(GattProtectionLevel::EncryptionRequired)?;
         p.SetStaticValue(&buffer(&[id, 1])?)?;
@@ -173,12 +190,13 @@ impl Report {
     }
 }
 
-struct Device { hid: GattServiceProvider, _battery: GattServiceProvider, board: Report, mouse: Report, mode: Value, rest: Value, _keep: Vec<GattLocalCharacteristic>, target: Option<String>, to: Option<(GattSubscribedClient, Option<GattSubscribedClient>)> }
+struct Device { hid: GattServiceProvider, _battery: GattServiceProvider, board: Report, mouse: Report, spot: Report, mode: Value, rest: Value, _keep: Vec<GattLocalCharacteristic>, target: Option<String>, to: Option<(GattSubscribedClient, Option<GattSubscribedClient>)>, to_spot: Option<GattSubscribedClient>, since: Option<Instant> }
 impl Device {
     fn new() -> std::result::Result<Self, Bad> {
         let a = adapter().map_err(|e| { if state() != NO_RADIO { tracing::info!("adapter: {e}"); } Bad::Radio })?;
         if !a.on { return Err(Bad::Radio); }
-        if !a.le || !a.role { return Err(Bad::Unsupported); }
+        if !a.le { return Err(Bad::Unsupported); }
+        // peripheral が「いいえ」でも、実際には名乗れるPCがある（iPhoneMirror の記録）。名乗ってみて、だめなら対応していないとみなす
         let make = |id: u16| -> std::result::Result<GattServiceProvider, Bad> {
             let r = wait(GattServiceProvider::CreateAsync(uuid(id))?)?;
             okay(r.Error()?, &format!("service {id:04x}"))?;
@@ -202,7 +220,7 @@ impl Device {
         answer(&c, 0x2a4e, mode.clone())?;
         accept(&c, 0x2a4e, mode.clone())?;
         keep.push(c);
-        let (board, mouse) = (Report::new(&s, 1, 8)?, Report::new(&s, 2, 6)?);
+        let (board, mouse, spot) = (Report::new(&s, 1, 8)?, Report::new(&s, 2, 6)?, Report::new(&s, 7, 6)?);
         let battery = make(0x180f)?;
         let c = characteristic(&battery.Service()?, 0x2a19, rd | GattCharacteristicProperties::Notify, false)?;
         answer(&c, 0x2a19, val(&[100]))?;
@@ -215,16 +233,37 @@ impl Device {
         p.SetIsConnectable(true)?;
         p.SetIsDiscoverable(true)?;
         hid.StartAdvertisingWithParameters(&p)?;
-        Ok(Self { hid, _battery: battery, board, mouse, mode, rest, _keep: keep, target: None, to: None })
+        // 本当に名乗り始めたかを確かめる。始まる前に1回「中止」と出ることがあるので、少し待つ
+        let t = Instant::now();
+        let good = |s: GattServiceProviderAdvertisementStatus| s == GattServiceProviderAdvertisementStatus::Started || s.0 == 4;
+        while !good(hid.AdvertisementStatus()?) {
+            if t.elapsed() > Duration::from_secs(8) {
+                let s = hid.AdvertisementStatus()?.0;
+                let _ = hid.StopAdvertising();
+                tracing::warn!("advertising did not start (status {s}, peripheral={})", a.role);
+                return Err(if a.role { Bad::Other("advertising did not start".into()) } else { Bad::Unsupported });
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(Self { hid, _battery: battery, board, mouse, spot, mode, rest, _keep: keep, target: None, to: None, to_spot: None, since: None })
     }
     /// つながっている相手を見直す。送れるなら true
     fn look(&mut self) -> bool {
         let m = self.mouse.clients();
         if self.target.is_none() { if let Some((id, _)) = m.first() { tracing::info!("target chosen ({} connected)", m.len()); self.target = Some(id.clone()); } }
-        let Some(t) = &self.target else { return false };
+        let Some(t) = &self.target else { SPOT.store(false, Ordering::Relaxed); return false };
         let awake = *self.mode.lock().unwrap() == [1] && *self.rest.lock().unwrap() == [1];
         self.to = m.into_iter().find(|x| x.0 == *t).map(|x| (x.1, self.board.clients().into_iter().find(|k| k.0 == *t).map(|k| k.1)));
-        self.to.is_some() && awake
+        self.to_spot = self.spot.clients().into_iter().find(|k| k.0 == *t).map(|k| k.1);
+        SPOT.store(self.to_spot.is_some(), Ordering::Relaxed);
+        let ok = self.to.is_some() && awake;
+        // 動いた量のほうだけを受け取っている時間が続いたら、前の版で登録した iPhone
+        if !ok || self.to_spot.is_some() { self.since = None; RENEW.store(false, Ordering::Relaxed); } else if self.since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(8) { RENEW.store(true, Ordering::Relaxed); }
+        ok
+    }
+    fn point(&self, b: &[u8]) -> bool {
+        let Some(m) = &self.to_spot else { return false };
+        match self.spot.notify(m, b) { Ok(true) => true, Ok(false) => { tracing::warn!("notify failed (spot)"); false } Err(e) => { tracing::warn!("notify (spot): {e}"); false } }
     }
     fn push(&self, mouse: bool, b: &[u8]) -> bool {
         let Some((m, k)) = &self.to else { return false };
@@ -232,7 +271,32 @@ impl Device {
         match r { Ok(true) => true, Ok(false) => { tracing::warn!("notify failed (mouse={mouse})"); false } Err(e) => { tracing::warn!("notify (mouse={mouse}): {e}"); false } }
     }
 }
-impl Drop for Device { fn drop(&mut self) { let _ = self.hid.StopAdvertising(); tracing::info!("control stopped"); } }
+impl Drop for Device { fn drop(&mut self) { SPOT.store(false, Ordering::Relaxed); RENEW.store(false, Ordering::Relaxed); let _ = self.hid.StopAdvertising(); tracing::info!("control stopped"); } }
+
+/// 白い丸の今の場所と、押しているボタン
+struct Dot { at: (f64, f64), buttons: u8, last: Option<[u8; 6]>, moved: Instant }
+impl Dot {
+    fn new() -> Self { Dot { at: (0.5, 0.5), buttons: 0, last: None, moved: Instant::now() } }
+    fn go(&mut self, x: f64, y: f64, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        self.at = (x, y);
+        let r = keys::spot(self.buttons, x, y);
+        if self.last == Some(r) { return true; }
+        self.moved = Instant::now();
+        let ok = send(&r);
+        self.last = ok.then_some(r);
+        ok
+    }
+    fn press(&mut self, b: u8, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        if b == self.buttons { return true; }
+        if b & !self.buttons != 0 { std::thread::sleep(SETTLE.saturating_sub(self.moved.elapsed())); }
+        let r = keys::spot(b, self.at.0, self.at.1);
+        // 離したことが伝わらないと押したままになるので、だめならもう一度送る
+        let ok = (0..3).any(|_| send(&r));
+        (self.buttons, self.last) = (b, ok.then_some(r));
+        std::thread::sleep(PRESS);
+        ok
+    }
+}
 
 /// 試験用: つながったことにして、送るはずだったデータを書き出す
 #[cfg(feature = "demo")]
@@ -240,10 +304,13 @@ fn run(rx: mpsc::Receiver<In>, changed: fn(u32)) {
     use std::io::Write;
     let mut f = std::fs::File::create(std::env::current_exe().unwrap().with_file_name("demo.txt")).unwrap();
     let mut b = 0;
+    let mut dot = Dot::new();
+    let t0 = Instant::now();
+    SPOT.store(true, Ordering::Relaxed);
     loop {
         put(if ON.load(Ordering::Relaxed) { READY } else { OFF }, changed);
         let Ok(i) = rx.recv() else { return };
-        let _ = match i { In::Move(x, y) => writeln!(f, "mouse {:?}", keys::mouse(b, x, y, 0)), In::Buttons(n) => { b = n; writeln!(f, "mouse {:?}", keys::mouse(b, 0, 0, 0)) } In::Wheel(w) => writeln!(f, "mouse {:?}", keys::mouse(b, 0, 0, w)), In::Keys(k) => writeln!(f, "keys {k:?}"), In::Wake => writeln!(f, "wake") };
+        let _ = match i { In::Move(x, y) => writeln!(f, "mouse {:?}", keys::mouse(b, x, y, 0)), In::Buttons(n) => { b = n; writeln!(f, "mouse {:?}", keys::mouse(b, 0, 0, 0)) } In::Wheel(w) => writeln!(f, "mouse {:?}", keys::mouse(b, 0, 0, w)), In::Keys(k) => writeln!(f, "keys {k:?}"), In::At(x, y) => { dot.go(x, y, &mut |r| { let _ = writeln!(f, "spot {:?} {}", r, t0.elapsed().as_millis()); true }); Ok(()) } In::Press(n) => { dot.press(n, &mut |r| { let _ = writeln!(f, "spot {:?} {}", r, t0.elapsed().as_millis()); true }); Ok(()) } In::Wake => writeln!(f, "wake") };
     }
 }
 #[cfg(not(feature = "demo"))]
@@ -251,6 +318,8 @@ fn run(rx: mpsc::Receiver<In>, changed: fn(u32)) {
     let mut dev: Option<Device> = None;
     let (mut again, mut look) = (Instant::now(), Instant::now());
     let mut buttons = 0u8;
+    let mut dot = Dot::new();
+    let mut told = false;
     let mut left: Option<In> = None; // 見直しに戻る時に、取り出したまま残った1つ
     loop {
         if !ON.load(Ordering::Relaxed) {
@@ -280,17 +349,25 @@ fn run(rx: mpsc::Receiver<In>, changed: fn(u32)) {
             // Bluetooth を切られた時などは、最初からやり直す
             let s = d.hid.AdvertisementStatus().unwrap_or(GattServiceProviderAdvertisementStatus::Aborted);
             if !ok && s == GattServiceProviderAdvertisementStatus::Aborted { tracing::warn!("advertising aborted"); dev = None; again = Instant::now() + Duration::from_secs(3); put(PREPARING, changed); continue; }
+            if !ok { dot = Dot::new(); }
             put(if ok { READY } else { WAITING }, changed);
+            if renew() && wished() && !std::mem::replace(&mut told, true) { changed(TELL_RENEW); }
         }
         // たまっている動きは、順番を変えずに、続いている移動だけを1つにまとめて送る
         let mut next = first;
         while let Some(i) = next.take() {
-            if !ready() { while rx.try_recv().is_ok() {} buttons = 0; break; }
+            if !ready() { while rx.try_recv().is_ok() {} buttons = 0; dot = Dot::new(); break; }
             let ok = match i {
                 In::Move(mut x, mut y) => {
                     while let Ok(n) = rx.try_recv() { if let In::Move(a, b) = n { x += a; y += b; } else { next = Some(n); break; } }
                     d.push(true, &keys::mouse(buttons, x, y, 0))
                 }
+                In::At(mut x, mut y) => {
+                    // 途中の位置は飛ばして、いちばん新しい所へ行く
+                    while let Ok(n) = rx.try_recv() { if let In::At(a, b) = n { (x, y) = (a, b); } else { next = Some(n); break; } }
+                    dot.go(x, y, &mut |r| d.point(r))
+                }
+                In::Press(b) => dot.press(b, &mut |r| d.point(r)),
                 In::Buttons(b) => { buttons = b; d.push(true, &keys::mouse(b, 0, 0, 0)) }
                 In::Wheel(w) => d.push(true, &keys::mouse(buttons, 0, 0, w)),
                 In::Keys(k) => d.push(false, &k),

@@ -1,11 +1,14 @@
 //! 映している窓の上で、マウスとキーボードを受け取って iPhone に送る。
 //!
+//! 初めの設定（カーソルに合わせる）では、窓の中のPCのカーソルの場所を、そのまま iPhone に送る。カーソルは
+//! 閉じ込めないので、窓の外へはいつでも出られる。キーボードは、窓をクリックしてから、Esc かほかの窓に移るまで。
+//! 「動いた量で動かす」にした時と、前の形で登録した iPhone では、次の決まりになる。
 //! 受け取るのは、本人が窓をクリックしてから Esc を押すまで（操作中）だけ。ほかの窓に移った時、
 //! 窓を閉じた時、Bluetooth が切れた時は、すぐにやめる。PC 全体のキー入力を見る仕組みは使わない。
 use crate::{ble::{self, In}, keys::{self, Key}};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
-use rustplay_core::media::video::zoom_by;
+use rustplay_core::media::video::{picture_point, zoom_by};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -30,8 +33,8 @@ static SIZING: AtomicBool = AtomicBool::new(false);
 static HINT: AtomicIsize = AtomicIsize::new(0);
 static TOLD: AtomicU64 = AtomicU64::new(0);
 static TEXT: Mutex<&'static str> = Mutex::new("");
-struct Held { buttons: u8, mods: u8, keys: Vec<u8>, last: Option<(i32, i32)>, rest: (f32, f32), wheel: i32, ime: isize }
-static HELD: Mutex<Held> = Mutex::new(Held { buttons: 0, mods: 0, keys: vec![], last: None, rest: (0.0, 0.0), wheel: 0, ime: 0 });
+struct Held { buttons: u8, mods: u8, keys: Vec<u8>, last: Option<(i32, i32)>, rest: (f32, f32), wheel: i32, ime: isize, follow: bool }
+static HELD: Mutex<Held> = Mutex::new(Held { buttons: 0, mods: 0, keys: vec![], last: None, rest: (0.0, 0.0), wheel: 0, ime: 0, follow: false });
 
 /// 操作を終わった時刻。終わる時の Esc が、窓の側の「全画面をやめる」にもならないようにする
 static ENDED: AtomicU64 = AtomicU64::new(0);
@@ -42,6 +45,7 @@ pub fn hook(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     let zero = Some(LRESULT(0));
     // Ctrl を押しながらのホイールは、操作中でなければいつでも大きさを変える
     if m == WM_MOUSEWHEEL && !active() && wp.0 & 8 != 0 { zoom_by(w, ((wp.0 >> 16) as u16 as i16 as f64 / 120.0 * 0.08).exp()); return zero; }
+    if ble::follow() || (active() && HELD.lock().unwrap().follow && ble::ready()) { return follow(w, m, wp, lp); }
     if !active() {
         if m == WM_KEYDOWN && wp.0 == 0x1b && unsafe { GetTickCount64() }.saturating_sub(ENDED.load(Ordering::Relaxed)) < 400 { return zero; }
         if !ble::ready() { return None; }
@@ -85,6 +89,74 @@ pub fn hook(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         _ => None,
     }
 }
+const HELP_FOLLOW: &str = "キーボードもiPhoneに届きます（Escで止める）";
+/// 窓の中の場所を、iPhone の画面の中の場所（0〜1）に直す
+fn place(w: HWND, x: i32, y: i32) -> (f64, f64) {
+    picture_point(w, x, y).unwrap_or_else(|| {
+        let mut r = RECT::default();
+        let _ = unsafe { GetClientRect(w, &mut r) };
+        (x as f64 / r.right.max(1) as f64, y as f64 / r.bottom.max(1) as f64)
+    })
+}
+/// PCのカーソルの場所に、白い丸を合わせる時の動き
+fn follow(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    let zero = Some(LRESULT(0));
+    let here = || place(w, lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    let press = |bit: u8| {
+        let (x, y) = here();
+        if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) { return; } // 画面の外の黒い所
+        begin(w, true);
+        let b = { let mut s = HELD.lock().unwrap(); s.buttons |= bit; s.buttons };
+        unsafe { SetCapture(w); }
+        ble::send(In::At(x, y));
+        ble::send(In::Press(b));
+    };
+    let release = |bit: u8| {
+        let b = { let mut s = HELD.lock().unwrap(); if s.buttons & bit == 0 { return; } s.buttons &= !bit; s.buttons };
+        let (x, y) = here();
+        ble::send(In::At(x, y));
+        ble::send(In::Press(b));
+        if b == 0 { unsafe { let _ = ReleaseCapture(); } }
+    };
+    match m {
+        WM_MOUSEMOVE => {
+            let (x, y) = here();
+            let held = HELD.lock().unwrap().buttons != 0;
+            if held || ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)) { ble::send(In::At(x, y)); }
+            zero
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { press(1); zero }
+        WM_LBUTTONUP => { release(1); zero }
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => { press(2); zero }
+        WM_RBUTTONUP => { release(2); zero }
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => { tap(&HELD.lock().unwrap(), keys::CMD, keys::KEY_H); zero }
+        WM_MOUSEWHEEL => {
+            let d = (wp.0 >> 16) as u16 as i16 as i32;
+            if wp.0 & 8 != 0 { zoom_by(w, (d as f64 / 120.0 * 0.08).exp()); return zero; }
+            let n = { let mut s = HELD.lock().unwrap(); s.wheel += d; let n = s.wheel / 120; s.wheel -= n * 120; n };
+            if n != 0 { ble::send(In::Wheel(n)); }
+            zero
+        }
+        WM_SETCURSOR if lp.0 as u32 & 0xffff == HTCLIENT => { unsafe { SetCursor(LoadCursorW(None, IDC_ARROW).ok()); } Some(LRESULT(1)) }
+        WM_CAPTURECHANGED if lp.0 != w.0 as isize => {
+            // 押している途中で、ほかの窓に取られた時。押したままにしない
+            let b = std::mem::take(&mut HELD.lock().unwrap().buttons);
+            if b != 0 { ble::send(In::Press(0)); }
+            None
+        }
+        WM_INPUT => { if active() { input(w, HRAWINPUT(lp.0 as _)); } None }
+        WM_KILLFOCUS | WM_CLOSE | WM_DESTROY => { stop(w); None }
+        WM_ACTIVATE if wp.0 & 0xffff == 0 => { stop(w); None }
+        WM_SIZE if wp.0 == SIZE_MINIMIZED as usize => { stop(w); None }
+        WM_KEYDOWN if wp.0 == 0x1b && unsafe { GetTickCount64() }.saturating_sub(ENDED.load(Ordering::Relaxed)) < 400 => zero,
+        WM_KEYDOWN | WM_KEYUP | WM_CHAR | WM_DEADCHAR | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR if active() => zero,
+        WM_SYSCOMMAND if active() && wp.0 & 0xfff0 == SC_KEYMENU as usize => zero,
+        WM_CONTEXTMENU => zero,
+        WM_TIMER if wp.0 == T_WATCH => zero,
+        WM_TIMER if wp.0 == T_HINT => { hide(w); zero }
+        _ => None,
+    }
+}
 fn device(usage: u16, flags: RAWINPUTDEVICE_FLAGS, w: HWND) -> RAWINPUTDEVICE { RAWINPUTDEVICE { usUsagePage: 1, usUsage: usage, dwFlags: flags, hwndTarget: w } }
 /// 矢印が窓の外へ出て、ほかの物を押さないようにする
 fn clip(w: HWND) {
@@ -100,34 +172,38 @@ fn clip(w: HWND) {
         let _ = ClipCursor(Some(&to));
     }
 }
-fn start(w: HWND) {
+fn start(w: HWND) { begin(w, false) }
+/// follow なら、受け取るのはキーボードだけ。マウスは窓に届くものをそのまま使う
+fn begin(w: HWND, follow: bool) {
+    if active() { return; }
     unsafe {
         let _ = SetForegroundWindow(w);
         let _ = SetFocus(Some(w));
         let f = RAWINPUTDEVICE_FLAGS(0); // この窓が前にある間だけ届く
-        if RegisterRawInputDevices(&[device(2, f, w), device(6, f, w)], size_of::<RAWINPUTDEVICE>() as u32).is_err() { tracing::warn!("raw input: {}", Error::from_thread()); return; }
+        let both = [device(6, f, w), device(2, f, w)];
+        if RegisterRawInputDevices(&both[..if follow { 1 } else { 2 }], size_of::<RAWINPUTDEVICE>() as u32).is_err() { tracing::warn!("raw input: {}", Error::from_thread()); return; }
         let ime = ImmAssociateContext(w, HIMC::default()); // PC の日本語入力に取られないようにする
-        *HELD.lock().unwrap() = Held { buttons: 0, mods: 0, keys: vec![], last: None, rest: (0.0, 0.0), wheel: 0, ime: ime.0 as isize };
-        SetCapture(w);
+        *HELD.lock().unwrap() = Held { buttons: 0, mods: 0, keys: vec![], last: None, rest: (0.0, 0.0), wheel: 0, ime: ime.0 as isize, follow };
         ACTIVE.store(true, Ordering::Relaxed);
-        SetCursor(None);
-        clip(w);
+        if !follow { SetCapture(w); SetCursor(None); clip(w); }
         SetTimer(Some(w), T_WATCH, 500, None);
     }
-    tracing::info!("control: start");
-    hint(w, HELP, 4000);
+    tracing::info!("control: start (follow={follow})");
+    hint(w, if follow { HELP_FOLLOW } else { HELP }, 4000);
 }
 pub fn stop(w: HWND) {
     if !ACTIVE.swap(false, Ordering::Relaxed) { return; }
     ENDED.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
     SIZING.store(false, Ordering::Relaxed);
     // 押したままになるのを防ぐ
-    ble::send(In::Buttons(0));
+    let f = { let mut s = HELD.lock().unwrap(); (s.buttons, s.mods) = (0, 0); s.keys.clear(); s.follow };
+    ble::send(if f { In::Press(0) } else { In::Buttons(0) });
     ble::send(In::Keys(keys::board(0, &[])));
     unsafe {
         let none = HWND::default();
-        let _ = RegisterRawInputDevices(&[device(2, RIDEV_REMOVE, none), device(6, RIDEV_REMOVE, none)], size_of::<RAWINPUTDEVICE>() as u32);
-        let _ = ClipCursor(None);
+        let both = [device(6, RIDEV_REMOVE, none), device(2, RIDEV_REMOVE, none)];
+        let _ = RegisterRawInputDevices(&both[..if f { 1 } else { 2 }], size_of::<RAWINPUTDEVICE>() as u32);
+        if !f { let _ = ClipCursor(None); }
         let _ = ReleaseCapture();
         let _ = KillTimer(Some(w), T_WATCH);
         let _ = KillTimer(Some(w), T_ALT);
@@ -195,7 +271,8 @@ fn key(w: HWND, code: u16, flags: u32, vk: u16) -> bool {
     if code == 0x38 && !e0 {
         if up && SIZING.swap(false, Ordering::Relaxed) { clip(w); hint(w, HELP, 2500); return false; }
         if SIZING.load(Ordering::Relaxed) { return false; } // 押している間、同じ信号が続けて来る
-        if !up && HELD.lock().unwrap().mods & 0x04 == 0 { unsafe { SetTimer(Some(w), T_ALT, 350, None); } }
+        // カーソルに合わせている時は、窓の端をそのまま引っぱれるので、Alt は iPhone に送るだけ
+        if !up && { let s = HELD.lock().unwrap(); !s.follow && s.mods & 0x04 == 0 } { unsafe { SetTimer(Some(w), T_ALT, 350, None); } }
         if up { unsafe { let _ = KillTimer(Some(w), T_ALT); } }
     } else if SIZING.load(Ordering::Relaxed) { return false; }
     let mut s = HELD.lock().unwrap();

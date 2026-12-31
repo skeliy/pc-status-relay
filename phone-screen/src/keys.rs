@@ -1,8 +1,9 @@
 //! iPhone に「マウスとキーボード」として名乗る時の、決まった形のデータ。Windows の機能は使わないので、単独で確かめられる。
 //!
-//! マウスは動いた量だけを送る形にしている。iPhone は、位置を直接指定する形のマウスを受け付けないため。
+//! マウスは2つ名乗る。7 は画面の中の位置をそのまま送る（PCのカーソルと同じ所に白い丸が来る）。2 は動いた量を送る、前からの形で、
+//! ホイールと、位置の形を受け付けない iPhone のために残している。7 という番号は、前の形を覚えている iPhone が取り違えないため（iPhoneMirror と同じ）。
 
-/// どんな形のデータを送るかの説明書（HID Report Map）。1 = キーボード（8バイト）、2 = マウス（6バイト）
+/// どんな形のデータを送るかの説明書（HID Report Map）。1 = キーボード（8バイト）、2 = マウス（6バイト）、7 = 位置を送るマウス（6バイト）
 pub const REPORT_MAP: &[u8] = &[
     0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, // キーボード
     0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, // Shift など 8個
@@ -14,7 +15,13 @@ pub const REPORT_MAP: &[u8] = &[
     0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, // 縦と横に動いた量
     0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, // ホイール
     0xc0, 0xc0,
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x07, 0x09, 0x01, 0xa1, 0x00, // 位置を送るマウス
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x00, 0x00, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, // 画面の左上が 0、右下が 32767
+    0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0xc0, 0xc0,
 ];
+pub const SPOT_MAX: f64 = 32767.0;
 pub const CTRL: u8 = 0x01;
 pub const CMD: u8 = 0x08;
 pub const SPACE: u8 = 0x2c;
@@ -23,6 +30,12 @@ pub const KEY_H: u8 = 0x0b;
 pub fn mouse(buttons: u8, dx: i32, dy: i32, wheel: i32) -> [u8; 6] {
     let (x, y) = ((dx.clamp(-32767, 32767) as i16).to_le_bytes(), (dy.clamp(-32767, 32767) as i16).to_le_bytes());
     [buttons & 7, x[0], x[1], y[0], y[1], wheel.clamp(-127, 127) as i8 as u8]
+}
+/// 画面の中の位置（0〜1）と、押しているボタン
+pub fn spot(buttons: u8, x: f64, y: f64) -> [u8; 6] {
+    let f = |v: f64| ((v.clamp(0.0, 1.0) * SPOT_MAX).round() as u16).to_le_bytes();
+    let (x, y) = (f(x), f(y));
+    [buttons & 7, x[0], x[1], y[0], y[1], 0]
 }
 pub fn board(mods: u8, keys: &[u8]) -> [u8; 8] {
     let mut r = [0u8; 8];
@@ -97,7 +110,15 @@ mod tests {
         assert_eq!(depth, 0);
         assert_eq!(s[&1], board(0, &[]).len() * 8);
         assert_eq!(s[&2], mouse(0, 0, 0, 0).len() * 8);
-        assert_eq!(s.len(), 2);
+        assert_eq!(s[&7], spot(0, 0.0, 0.0).len() * 8);
+        assert_eq!(s.len(), 3);
+        assert!(REPORT_MAP.len() <= 512);
+    }
+    #[test]
+    fn spots() {
+        assert_eq!(spot(0, 0.0, 0.0), [0; 6]);
+        assert_eq!(spot(1, 1.0, 2.0), [1, 0xff, 0x7f, 0xff, 0x7f, 0]);
+        assert_eq!(spot(9, 0.5, -1.0), [1, 0x00, 0x40, 0, 0, 0]);
     }
     #[test]
     fn reports() {

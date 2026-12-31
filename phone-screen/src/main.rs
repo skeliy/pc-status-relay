@@ -30,6 +30,8 @@ const WM_PIN: u32 = WM_APP + 41;
 /// PC から操作する機能の、入切（wParam = 1 / 0）と、今の様子（返事は ble の値）
 const WM_CONTROL: u32 = WM_APP + 42;
 const WM_CONTROL_ASK: u32 = WM_APP + 43;
+/// 答え: 1 = 動いた量で動かす設定、2 = 登録のやり直しが要る
+const WM_POINTER_ASK: u32 = WM_APP + 44;
 /// 0=準備中 1=待っている 2=映している 3=始められなかった
 static STATE: AtomicU32 = AtomicU32::new(0);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -54,9 +56,15 @@ fn say(s: &str) {
 fn control_file() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("SkeliysPhoneScreen").join("control") }
 /// 本人が決めた窓の大きさ（自動の大きさの何倍か、1000分のいくつ）
 fn size_file() -> std::path::PathBuf { control_file().with_file_name("size") }
+/// 白い丸の合わせ方。このファイルに relative とあれば、動いた量で動かす
+fn pointer_file() -> std::path::PathBuf { control_file().with_file_name("pointer") }
+/// この形（位置のマウス）で登録する版を使い始めた印
+fn map_file() -> std::path::PathBuf { control_file().with_file_name("map") }
+const AGAIN: &str = "白い丸がPCのカーソルと同じ場所に来るようになりました。使うには、iPhoneの「設定」の「Bluetooth」でこのPCの登録を消して、もう一度登録してください。";
 fn control_changed(s: u32) {
     match s {
-        ble::READY => say("iPhoneとつながりました。映している画面をクリックすると、PCから操作できます。"),
+        ble::READY => say("iPhoneとつながりました。映している画面の上で、マウスをそのまま使えます。"),
+        ble::TELL_RENEW => say(AGAIN),
         ble::NOT_SUPPORTED => say("このPCのBluetoothは、iPhoneの操作に対応していません。映すことはできます。"),
         _ => {}
     }
@@ -196,10 +204,19 @@ unsafe extern "system" fn main_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         match m {
             WM_ASK => return LRESULT(STATE.load(Ordering::Relaxed) as isize),
             WM_CONTROL_ASK => return LRESULT(ble::state() as isize),
+            WM_POINTER_ASK => return LRESULT(!ble::wished() as isize | (ble::renew() as isize) << 1),
+            // 2 = PCのカーソルに合わせる、3 = 動いた量で動かす
+            WM_CONTROL if wp.0 >= 2 => {
+                let follow = wp.0 == 2;
+                let f = pointer_file();
+                if follow { let _ = std::fs::remove_file(&f); } else { let _ = std::fs::create_dir_all(f.parent().unwrap()); let _ = std::fs::write(&f, "relative"); }
+                tracing::info!("pointer follow={follow}");
+                ble::wish(follow);
+            }
             WM_CONTROL => {
                 let on = wp.0 != 0;
                 let f = control_file();
-                if on { let _ = std::fs::create_dir_all(f.parent().unwrap()); let _ = std::fs::write(&f, "1"); } else { let _ = std::fs::remove_file(&f); }
+                if on { let _ = std::fs::create_dir_all(f.parent().unwrap()); let _ = std::fs::write(&f, "1"); let _ = std::fs::write(map_file(), "2"); } else { let _ = std::fs::remove_file(&f); }
                 tracing::info!("control switch {on}");
                 ble::set(on);
             }
@@ -258,6 +275,9 @@ fn main() {
         reg(w!("PhoneScreenPin"), pin_proc);
         let Ok(w) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("PhoneScreenMain"), w!("PhoneScreen"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None) else { return };
         MAIN.store(w.0 as isize, Ordering::Relaxed);
+        ble::wish(!std::fs::read_to_string(pointer_file()).is_ok_and(|s| s.trim() == "relative"));
+        // 前の版で登録した人に、1回だけ知らせる
+        if control_file().is_file() && !map_file().is_file() { let _ = std::fs::write(map_file(), "2"); say(AGAIN); }
         ble::begin(control_file().is_file(), control_changed);
         video::set_window_hook(control::hook);
         if let Some(z) = std::fs::read_to_string(size_file()).ok().and_then(|s| s.trim().parse().ok()) { video::set_zoom(z); }

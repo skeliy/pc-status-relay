@@ -25,3 +25,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 iMirror  https://github.com/phh235/iphone-mirror-windows  (GPL-3.0、LICENSE と同じ条件)
+
+iPhoneMirror (https://github.com/RayrenSX/iPhoneMirror), GPL-3.0: the idea of the absolute pointer report and its report ID (src/keys.rs, src/ble.rs).
