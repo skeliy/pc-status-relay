@@ -5,6 +5,7 @@
 use crate::{ble::{self, In}, keys::{self, Key}};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
+use rustplay_core::media::video::zoom_by;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -20,8 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const SPEED: f32 = 0.3;
 const T_WATCH: usize = 0x7701;
 const T_HINT: usize = 0x7702;
+const T_ALT: usize = 0x7703;
+const HELP: &str = "操作しています（Escで終わる、Alt長押しで大きさ）";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Alt を長押ししていて、マウスで窓の大きさを変えている間
+static SIZING: AtomicBool = AtomicBool::new(false);
 static HINT: AtomicIsize = AtomicIsize::new(0);
 static TOLD: AtomicU64 = AtomicU64::new(0);
 static TEXT: Mutex<&'static str> = Mutex::new("");
@@ -35,6 +40,8 @@ pub fn active() -> bool { ACTIVE.load(Ordering::Relaxed) }
 /// 映している窓に届いた知らせを、先に見る。Some なら、窓の側では何もしない
 pub fn hook(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     let zero = Some(LRESULT(0));
+    // Ctrl を押しながらのホイールは、操作中でなければいつでも大きさを変える
+    if m == WM_MOUSEWHEEL && !active() && wp.0 & 8 != 0 { zoom_by(w, ((wp.0 >> 16) as u16 as i16 as f64 / 120.0 * 0.08).exp()); return zero; }
     if !active() {
         if m == WM_KEYDOWN && wp.0 == 0x1b && unsafe { GetTickCount64() }.saturating_sub(ENDED.load(Ordering::Relaxed)) < 400 { return zero; }
         if !ble::ready() { return None; }
@@ -58,6 +65,19 @@ pub fn hook(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         WM_SIZE if wp.0 == SIZE_MINIMIZED as usize => { stop(w); None }
         WM_TIMER if wp.0 == T_WATCH => { if !ble::ready() { stop(w); hint(w, "iPhoneとのBluetoothが切れました", 4000); } else { clip(w); } zero }
         WM_TIMER if wp.0 == T_HINT => { hide(w); zero }
+        WM_TIMER if wp.0 == T_ALT => {
+            unsafe { let _ = KillTimer(Some(w), T_ALT); }
+            let mut s = HELD.lock().unwrap();
+            // Alt だけを押し続けている時。ほかのキーやボタンと一緒なら、iPhone への操作とみなす
+            if s.mods == 0x04 && s.keys.is_empty() && s.buttons == 0 {
+                s.mods = 0;
+                ble::send(In::Keys(keys::board(0, &[])));
+                SIZING.store(true, Ordering::Relaxed);
+                drop(s);
+                hint(w, "マウスを動かすと、大きさが変わります", 60_000);
+            }
+            zero
+        }
         // 操作中は、窓の側のショートカットや、つかんで動かす操作をさせない
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL | WM_CONTEXTMENU
         | WM_KEYDOWN | WM_KEYUP | WM_CHAR | WM_DEADCHAR | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR => zero,
@@ -95,11 +115,12 @@ fn start(w: HWND) {
         SetTimer(Some(w), T_WATCH, 500, None);
     }
     tracing::info!("control: start");
-    hint(w, "操作しています（Escで終わる）", 3500);
+    hint(w, HELP, 4000);
 }
 pub fn stop(w: HWND) {
     if !ACTIVE.swap(false, Ordering::Relaxed) { return; }
     ENDED.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+    SIZING.store(false, Ordering::Relaxed);
     // 押したままになるのを防ぐ
     ble::send(In::Buttons(0));
     ble::send(In::Keys(keys::board(0, &[])));
@@ -109,6 +130,7 @@ pub fn stop(w: HWND) {
         let _ = ClipCursor(None);
         let _ = ReleaseCapture();
         let _ = KillTimer(Some(w), T_WATCH);
+        let _ = KillTimer(Some(w), T_ALT);
         let ime = std::mem::take(&mut HELD.lock().unwrap().ime);
         if ime != 0 { ImmAssociateContext(w, HIMC(ime as _)); }
         SetCursor(LoadCursorW(None, IDC_ARROW).ok());
@@ -123,13 +145,13 @@ fn input(w: HWND, h: HRAWINPUT) {
     if r.header.dwType == RIM_TYPEMOUSE.0 {
         let m = unsafe { r.data.mouse };
         let b = unsafe { m.Anonymous.Anonymous };
-        pointer(m.usFlags.0 & 1 != 0, m.lLastX, m.lLastY, b.usButtonFlags as u32, b.usButtonData as i16 as i32);
+        pointer(w, m.usFlags.0 & 1 != 0, m.lLastX, m.lLastY, b.usButtonFlags as u32, b.usButtonData as i16 as i32);
     } else if r.header.dwType == RIM_TYPEKEYBOARD.0 {
         let k = unsafe { r.data.keyboard };
-        if key(k.MakeCode, k.Flags as u32, k.VKey) { stop(w); }
+        if key(w, k.MakeCode, k.Flags as u32, k.VKey) { stop(w); }
     }
 }
-fn pointer(absolute: bool, x: i32, y: i32, flags: u32, data: i32) {
+fn pointer(w: HWND, absolute: bool, x: i32, y: i32, flags: u32, data: i32) {
     let mut s = HELD.lock().unwrap();
     let (dx, dy) = if absolute {
         // 遠隔操作のソフトなどは、動いた量ではなく画面の中の位置を送ってくる。前との差に直す
@@ -137,6 +159,13 @@ fn pointer(absolute: bool, x: i32, y: i32, flags: u32, data: i32) {
         let p = ((x as i64 * sw / 65535) as i32, (y as i64 * sh / 65535) as i32);
         s.last.replace(p).map_or((0, 0), |l| (p.0 - l.0, p.1 - l.1))
     } else { (x, y) };
+    if SIZING.load(Ordering::Relaxed) {
+        // 右か上へ動かすと大きく、左か下へ動かすと小さくなる
+        let mut k = (dx - dy) as f64 * 0.0025;
+        if flags & 0x400 != 0 { k += data as f64 / 120.0 * 0.08; }
+        if k != 0.0 { zoom_by(w, k.exp()); }
+        return;
+    }
     if dx != 0 || dy != 0 {
         let (a, b) = (s.rest.0 + dx as f32 * SPEED, s.rest.1 + dy as f32 * SPEED);
         s.rest = (a.fract(), b.fract());
@@ -159,10 +188,16 @@ fn tap(s: &Held, mods: u8, k: u8) {
     ble::send(In::Keys(keys::board(s.mods, &s.keys)));
 }
 /// true なら、操作を終わる
-fn key(code: u16, flags: u32, vk: u16) -> bool {
+fn key(w: HWND, code: u16, flags: u32, vk: u16) -> bool {
     let (up, e0) = (flags & 1 != 0, flags & 2 != 0);
     if flags & 4 != 0 { return false; }
     if code == 1 && !e0 { return !up; } // Esc
+    if code == 0x38 && !e0 {
+        if up && SIZING.swap(false, Ordering::Relaxed) { clip(w); hint(w, HELP, 2500); return false; }
+        if SIZING.load(Ordering::Relaxed) { return false; } // 押している間、同じ信号が続けて来る
+        if !up && HELD.lock().unwrap().mods & 0x04 == 0 { unsafe { SetTimer(Some(w), T_ALT, 350, None); } }
+        if up { unsafe { let _ = KillTimer(Some(w), T_ALT); } }
+    } else if SIZING.load(Ordering::Relaxed) { return false; }
     let mut s = HELD.lock().unwrap();
     match keys::key(code, e0, vk) {
         Key::Mod(b) => { let o = s.mods; if up { s.mods &= !b } else { s.mods |= b } if s.mods == o { return false; } }

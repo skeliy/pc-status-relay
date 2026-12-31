@@ -6,6 +6,7 @@
 //!  - iPhone からこの PC を操作する機能はない
 //!  - PC から iPhone を操作する機能（ble.rs、control.rs）は、本人がスイッチを入れた時だけ動く
 #![windows_subsystem = "windows"]
+use rustplay_core::media::video;
 mod ble;
 mod control;
 mod keys;
@@ -51,6 +52,8 @@ fn say(s: &str) {
 
 /// 操作のスイッチを、次に動かす時まで覚えておく場所（アンインストールすると、フォルダーごと消える）
 fn control_file() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("SkeliysPhoneScreen").join("control") }
+/// 本人が決めた窓の大きさ（自動の大きさの何倍か、1000分のいくつ）
+fn size_file() -> std::path::PathBuf { control_file().with_file_name("size") }
 fn control_changed(s: u32) {
     match s {
         ble::READY => say("iPhoneとつながりました。映している画面をクリックすると、PCから操作できます。"),
@@ -121,7 +124,10 @@ async fn serve() {
         return;
     };
     STATE.store(1, Ordering::Relaxed);
+    let mut size = video::zoom();
     loop {
+        let z = video::zoom();
+        if z != size { size = z; let f = size_file(); let _ = std::fs::create_dir_all(f.parent().unwrap()); let _ = std::fs::write(&f, z.to_string()); }
         let ev = tokio::select! {
             e = rx.events().recv() => match e { Some(e) => e, None => break },
             _ = tokio::time::sleep(Duration::from_millis(300)) => { if END.load(Ordering::Relaxed) { break; } continue; }
@@ -154,7 +160,7 @@ unsafe fn draw_pin(w: HWND) {
         let d = |v: i32| v * k / 96;
         let mut r = RECT::default();
         let _ = GetClientRect(w, &mut r);
-        let b = CreateSolidBrush(rgb(0x0B0B0F));
+        let b = CreateSolidBrush(rgb(0x2B2B31));
         FillRect(dc, &r, b);
         let _ = DeleteObject(b.into());
         SetBkMode(dc, TRANSPARENT);
@@ -171,7 +177,7 @@ unsafe fn draw_pin(w: HWND) {
         let pin = PIN.lock().unwrap().chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
         text("iPhoneにこの番号を入れてください", 15, 700, 0xF5F5F8, 24, 26);
         text(&pin, 56, 700, 0xBBA8FF, 58, 76);
-        text("初めてつなぐ時だけ必要です（押すと閉じます）", 13, 400, 0xA5A5B2, 148, 22);
+        text("初めてつなぐ時だけ必要です（押すと閉じます）", 13, 400, 0xC2C2CC, 148, 22);
         let _ = EndPaint(w, &ps);
     }
 }
@@ -253,7 +259,8 @@ fn main() {
         let Ok(w) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("PhoneScreenMain"), w!("PhoneScreen"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None) else { return };
         MAIN.store(w.0 as isize, Ordering::Relaxed);
         ble::begin(control_file().is_file(), control_changed);
-        rustplay_core::media::video::set_window_hook(control::hook);
+        video::set_window_hook(control::hook);
+        if let Some(z) = std::fs::read_to_string(size_file()).ok().and_then(|s| s.trim().parse().ok()) { video::set_zoom(z); }
         let th = std::thread::spawn(|| {
             match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
                 Ok(rt) => rt.block_on(serve()),

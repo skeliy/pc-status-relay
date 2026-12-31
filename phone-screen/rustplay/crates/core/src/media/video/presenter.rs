@@ -51,6 +51,7 @@ const WM_APP_FIT: u32 = WM_APP + 2;
 const WM_APP_FULLSCREEN: u32 = WM_APP + 3;
 const WM_APP_TOPMOST: u32 = WM_APP + 4;
 const WM_APP_BORDERLESS: u32 = WM_APP + 5;
+const WM_APP_ZOOM: u32 = WM_APP + 6;
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
 // Width in device pixels at 96 DPI of the sizing edges of the borderless window.
 const RESIZE_BORDER: f32 = 8.0;
@@ -325,6 +326,42 @@ struct Frozen {
 // desde un hilo a la vez (`&mut self`); el HWND y el HANDLE son valores opacos.
 unsafe impl Send for Presenter {}
 
+// Size of the picture chosen by the user, in thousandths of the automatic size. Kept when the
+// phone rotates or connects again. Added for skeliy's tools, 2026-12-30.
+static ZOOM: AtomicU32 = AtomicU32::new(1000);
+const ZOOM_MIN: f64 = 250.0;
+const ZOOM_MAX: f64 = 3000.0;
+pub fn zoom() -> u32 {
+    ZOOM.load(Ordering::Acquire)
+}
+pub fn set_zoom(value: u32) {
+    ZOOM.store(value.clamp(ZOOM_MIN as u32, ZOOM_MAX as u32), Ordering::Release);
+}
+/// Makes the mirror window `factor` times as large, around its centre.
+pub fn zoom_by(hwnd: HWND, factor: f64) {
+    let next = (f64::from(zoom()) * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+    set_zoom(next.round() as u32);
+    // SAFETY: posts to a window of this process.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_APP_ZOOM, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Client size with the picture's proportions for a dragged edge (WMSZ_*): the side being dragged
+/// decides, and a corner follows whichever side asks for the larger picture. It never outgrows
+/// `max` (Windows would cut one side only).
+pub(super) fn keep_ratio(edge: u32, (w, h): (i32, i32), (vw, vh): (f64, f64), min_side: f64, (mw, mh): (f64, f64)) -> (i32, i32) {
+    let by_w = f64::from(w.max(1)) / vw;
+    let by_h = f64::from(h.max(1)) / vh;
+    let scale = match edge {
+        1 | 2 => by_w,
+        3 | 6 => by_h,
+        _ => by_w.max(by_h),
+    };
+    let scale = scale.max(min_side / vw.min(vh)).min((mw / vw).min(mh / vh));
+    ((vw * scale).round() as i32, (vh * scale).round() as i32)
+}
+
 /// Sees every message of the mirror window first (except clicks on the visible controls);
 /// `Some` means it was handled. Added for skeliy's tools (control from the PC), 2026-12-30.
 pub type WindowHook = fn(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
@@ -490,6 +527,29 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_SYSKEYDOWN if wp.0 == VK_RETURN && lp.0 & (1 << 30) == 0 => {
                 toggle_fullscreen(hwnd, state);
+                LRESULT(0)
+            }
+            WM_SIZING if !state.fullscreen => {
+                if let Some(video) = video_size(state) {
+                    let r = &mut *(lp.0 as *mut RECT);
+                    let edge = wp.0 as u32;
+                    let (ew, eh) = frame_extra(hwnd, state.borderless);
+                    let asked = (r.right - r.left - ew, r.bottom - r.top - eh);
+                    let (w, h) = keep_ratio(edge, asked, video, 180.0 * f64::from(dpi_scale(hwnd)), work_client(hwnd, state.borderless));
+                    if matches!(edge, 1 | 4 | 7) { r.left = r.right - w - ew } else { r.right = r.left + w + ew }
+                    if matches!(edge, 3 | 4 | 5) { r.top = r.bottom - h - eh } else { r.bottom = r.top + h + eh }
+                }
+                LRESULT(1)
+            }
+            WM_EXITSIZEMOVE => {
+                remember_zoom(hwnd, state);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_APP_ZOOM => {
+                if !IsZoomed(hwnd).as_bool() {
+                    fit_to_video(hwnd, state, false);
+                    remember_zoom(hwnd, state);
+                }
                 LRESULT(0)
             }
             WM_APP_FIT => {
@@ -793,7 +853,10 @@ unsafe fn fit_to_video(hwnd: HWND, st: &WndState, center: bool) {
         let (ew, eh) = frame_extra(hwnd, st.borderless);
         let max_w = f64::from(work.right - work.left - ew) * FIT_FRACTION;
         let max_h = f64::from(work.bottom - work.top - eh) * FIT_FRACTION;
-        let scale = (max_w / vw).min(max_h / vh).min(1.0);
+        let automatic = (max_w / vw).min(max_h / vh).min(1.0);
+        let whole = (max_w / vw).min(max_h / vh) / FIT_FRACTION;
+        let smallest = 180.0 * f64::from(dpi_scale(hwnd)) / vw.min(vh);
+        let scale = (automatic * f64::from(zoom()) / 1000.0).max(smallest).min(whole);
         let w = (vw * scale).round() as i32 + ew;
         let h = (vh * scale).round() as i32 + eh;
         let mut current = RECT::default();
@@ -806,6 +869,45 @@ unsafe fn fit_to_video(hwnd: HWND, st: &WndState, center: bool) {
         let x = (cx - w / 2).clamp(work.left, (work.right - w).max(work.left));
         let y = (cy - h / 2).clamp(work.top, (work.bottom - h).max(work.top));
         let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+// The largest client size that fits in the monitor's work area.
+unsafe fn work_client(hwnd: HWND, borderless: bool) -> (f64, f64) {
+    // SAFETY: queries on our own window.
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return (f64::MAX, f64::MAX);
+        }
+        let (ew, eh) = frame_extra(hwnd, borderless);
+        (f64::from(mi.rcWork.right - mi.rcWork.left - ew), f64::from(mi.rcWork.bottom - mi.rcWork.top - eh))
+    }
+}
+
+// Remembers the size the user gave the window (relative to the automatic one).
+unsafe fn remember_zoom(hwnd: HWND, st: &WndState) {
+    let Some((vw, vh)) = video_size(st) else { return };
+    // SAFETY: queries on our own window.
+    unsafe {
+        if st.fullscreen || IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut client = RECT::default();
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() || GetClientRect(hwnd, &mut client).is_err() {
+            return;
+        }
+        let (ew, eh) = frame_extra(hwnd, st.borderless);
+        let max_w = f64::from(mi.rcWork.right - mi.rcWork.left - ew) * FIT_FRACTION;
+        let max_h = f64::from(mi.rcWork.bottom - mi.rcWork.top - eh) * FIT_FRACTION;
+        let automatic = (max_w / vw).min(max_h / vh).min(1.0);
+        let now = (f64::from(client.right) / vw).min(f64::from(client.bottom) / vh);
+        if automatic > 0.0 && now > 0.0 {
+            set_zoom((now / automatic * 1000.0).round() as u32);
+        }
     }
 }
 
@@ -2355,6 +2457,101 @@ mod tests {
 
     fn rect(r: RECT) -> (i32, i32, i32, i32) {
         (r.left, r.top, r.right, r.bottom)
+    }
+
+    // A real window (no GPU needed): dragging an edge and zooming keep the proportions.
+    #[test]
+    fn a_window_resizes_in_proportion() {
+        let shared = Arc::new(Shared {
+                closed: AtomicBool::new(false),
+                width: AtomicU32::new(1280),
+                height: AtomicU32::new(720),
+                video_width: AtomicU32::new(0),
+                video_height: AtomicU32::new(0),
+                fullscreen: AtomicBool::new(false),
+                controls: AtomicBool::new(false),
+                open_app: AtomicBool::new(false),
+                capture: AtomicBool::new(false),
+                recording: AtomicBool::new(false),
+                visible_until: AtomicU64::new(0),
+                pointer: AtomicU64::new(NO_POINTER),
+                pressed: AtomicU32::new(0),
+                dirty: AtomicBool::new(false),
+                open_requested: AtomicBool::new(false),
+                record_requested: AtomicBool::new(false),
+                screenshot_requested: AtomicBool::new(false),
+                mute_requested: AtomicBool::new(false),
+                muted: AtomicBool::new(false),
+                borderless: AtomicBool::new(false),
+                blur: AtomicBool::new(false),
+                locked: AtomicBool::new(false),
+                stats: AtomicBool::new(false),
+                topmost: AtomicBool::new(false),
+                toast: AtomicU32::new(0),
+                toast_since: AtomicU64::new(0),
+            });
+        let (tx, rx) = mpsc::channel();
+        let state = shared.clone();
+        std::thread::spawn(move || ui_thread("t".into(), (false, false, false), state, tx));
+        let hwnd = HWND(rx.recv().unwrap().unwrap() as *mut c_void);
+        shared.video_width.store(1180, Ordering::Release);
+        shared.video_height.store(2556, Ordering::Release);
+        // SAFETY: messages to the window created above.
+        unsafe {
+            let size = || {
+                let mut r = RECT::default();
+                GetClientRect(hwnd, &mut r).unwrap();
+                (r.right, r.bottom)
+            };
+            let same = |(w, h): (i32, i32)| (f64::from(w) / f64::from(h) - 1180.0 / 2556.0).abs() < 0.006;
+            SendMessageW(hwnd, WM_APP_FIT, Some(WPARAM(0)), Some(LPARAM(0)));
+            let first = size();
+            assert!(same(first), "{first:?}");
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r).unwrap();
+            let before = r;
+            r.right += 30;
+            SendMessageW(hwnd, WM_SIZING, Some(WPARAM(8)), Some(LPARAM(&raw mut r as isize)));
+            SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER).unwrap();
+            assert!(same(size()) && size().0 >= first.0 + 28, "{:?}", size());
+            assert_eq!((r.left, r.top), (before.left, before.top));
+            SendMessageW(hwnd, WM_EXITSIZEMOVE, Some(WPARAM(0)), Some(LPARAM(0)));
+            assert!(zoom() > 1050, "{}", zoom());
+            let mut huge = r;
+            huge.right += 2000;
+            SendMessageW(hwnd, WM_SIZING, Some(WPARAM(8)), Some(LPARAM(&raw mut huge as isize)));
+            assert!(huge.bottom - huge.top <= 900 && huge.right - huge.left < 480, "{huge:?}");
+            zoom_by(hwnd, 0.5);
+            SendMessageW(hwnd, WM_APP_TOPMOST, Some(WPARAM(0)), Some(LPARAM(0)));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(same(size()) && size().0 < first.0, "{:?} {}", size(), zoom());
+            // turning the phone keeps the chosen size
+            let z = zoom();
+            shared.video_width.store(2556, Ordering::Release);
+            shared.video_height.store(1180, Ordering::Release);
+            SendMessageW(hwnd, WM_APP_FIT, Some(WPARAM(0)), Some(LPARAM(0)));
+            let (w, h) = size();
+            assert!(w > h && zoom() == z);
+            zoom_by(hwnd, 0.01);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(size().1 >= 170, "{:?}", size());
+            let _ = PostMessageW(Some(hwnd), WM_APP_QUIT, WPARAM(0), LPARAM(0));
+        }
+        set_zoom(1000);
+    }
+
+    #[test]
+    fn resizing_keeps_the_proportions() {
+        let phone = (1180.0, 2556.0);
+        let same = |(w, h): (i32, i32)| (f64::from(w) / f64::from(h) - 1180.0 / 2556.0).abs() < 0.004;
+        for edge in 1..=8 {
+            assert!(same(keep_ratio(edge, (400, 700), phone, 180.0, (3000.0, 3000.0))), "{edge}");
+        }
+        assert_eq!(keep_ratio(2, (590, 10), phone, 180.0, (3000.0, 3000.0)), (590, 1278)); // right edge: the width decides
+        assert_eq!(keep_ratio(6, (10, 1278), phone, 180.0, (3000.0, 3000.0)), (590, 1278)); // bottom edge: the height decides
+        assert_eq!(keep_ratio(8, (590, 100), phone, 180.0, (3000.0, 3000.0)), (590, 1278)); // corner: the larger one
+        assert_eq!(keep_ratio(8, (1, 1), phone, 180.0, (3000.0, 3000.0)).0, 180); // never too small to use
+        assert_eq!(keep_ratio(8, (1, 1), (2556.0, 1180.0), 180.0, (3000.0, 3000.0)).1, 180); // also on its side
     }
 
     #[test]
