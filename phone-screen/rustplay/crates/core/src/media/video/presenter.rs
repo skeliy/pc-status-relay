@@ -325,6 +325,14 @@ struct Frozen {
 // desde un hilo a la vez (`&mut self`); el HWND y el HANDLE son valores opacos.
 unsafe impl Send for Presenter {}
 
+/// Sees every message of the mirror window first (except clicks on the visible controls);
+/// `Some` means it was handled. Added for skeliy's tools (control from the PC), 2026-12-30.
+pub type WindowHook = fn(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
+static HOOK: std::sync::OnceLock<WindowHook> = std::sync::OnceLock::new();
+pub fn set_window_hook(hook: WindowHook) {
+    let _ = HOOK.set(hook);
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: el puntero de usuario lo fija WM_NCCREATE y se libera en WM_NCDESTROY.
     unsafe {
@@ -336,6 +344,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         let st = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WndState;
         if st.is_null() {
             return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        if let Some(hook) = HOOK.get() {
+            let shared = &(*st).shared;
+            let scale = dpi_scale(hwnd);
+            let on_controls = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+                && shared.overlay_wanted(scale)
+                && shared.pointer().is_some_and(|(x, y)| shared.layout(scale).over_bar(x, y));
+            if !on_controls && let Some(result) = hook(hwnd, msg, wp, lp) {
+                return result;
+            }
         }
         let state = &mut *st;
         match msg {

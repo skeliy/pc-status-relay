@@ -1,0 +1,237 @@
+//! 映している窓の上で、マウスとキーボードを受け取って iPhone に送る。
+//!
+//! 受け取るのは、本人が窓をクリックしてから Esc を押すまで（操作中）だけ。ほかの窓に移った時、
+//! 窓を閉じた時、Bluetooth が切れた時は、すぐにやめる。PC 全体のキー入力を見る仕組みは使わない。
+use crate::{ble::{self, In}, keys::{self, Key}};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::Mutex;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::Ime::{ImmAssociateContext, HIMC};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
+use windows::Win32::UI::Input::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// PC で動かした量のうち、iPhone に送る割合。iPhone の側でも速くなるので、そのままだと速すぎる
+const SPEED: f32 = 0.3;
+const T_WATCH: usize = 0x7701;
+const T_HINT: usize = 0x7702;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static HINT: AtomicIsize = AtomicIsize::new(0);
+static TOLD: AtomicU64 = AtomicU64::new(0);
+static TEXT: Mutex<&'static str> = Mutex::new("");
+struct Held { buttons: u8, mods: u8, keys: Vec<u8>, last: Option<(i32, i32)>, rest: (f32, f32), wheel: i32, ime: isize }
+static HELD: Mutex<Held> = Mutex::new(Held { buttons: 0, mods: 0, keys: vec![], last: None, rest: (0.0, 0.0), wheel: 0, ime: 0 });
+
+/// 操作を終わった時刻。終わる時の Esc が、窓の側の「全画面をやめる」にもならないようにする
+static ENDED: AtomicU64 = AtomicU64::new(0);
+pub fn active() -> bool { ACTIVE.load(Ordering::Relaxed) }
+
+/// 映している窓に届いた知らせを、先に見る。Some なら、窓の側では何もしない
+pub fn hook(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    let zero = Some(LRESULT(0));
+    if !active() {
+        if m == WM_KEYDOWN && wp.0 == 0x1b && unsafe { GetTickCount64() }.saturating_sub(ENDED.load(Ordering::Relaxed)) < 400 { return zero; }
+        if !ble::ready() { return None; }
+        return match m {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { start(w); zero }
+            WM_MOUSEMOVE => {
+                let now = unsafe { GetTickCount64() };
+                if now.saturating_sub(TOLD.load(Ordering::Relaxed)) > 60_000 || TOLD.load(Ordering::Relaxed) == 0 { TOLD.store(now, Ordering::Relaxed); hint(w, "クリックすると、PCから操作できます", 4000); }
+                None
+            }
+            WM_TIMER if wp.0 == T_HINT => { hide(w); zero }
+            _ => None,
+        };
+    }
+    match m {
+        WM_INPUT => { input(w, HRAWINPUT(lp.0 as _)); None }
+        WM_SETCURSOR => { unsafe { SetCursor(None); } Some(LRESULT(1)) }
+        WM_KILLFOCUS | WM_CLOSE | WM_DESTROY | WM_CAPTURECHANGED => { stop(w); None }
+        WM_ACTIVATE if wp.0 & 0xffff == 0 => { stop(w); None }
+        WM_ACTIVATEAPP if wp.0 == 0 => { stop(w); None }
+        WM_SIZE if wp.0 == SIZE_MINIMIZED as usize => { stop(w); None }
+        WM_TIMER if wp.0 == T_WATCH => { if !ble::ready() { stop(w); hint(w, "iPhoneとのBluetoothが切れました", 4000); } else { clip(w); } zero }
+        WM_TIMER if wp.0 == T_HINT => { hide(w); zero }
+        // 操作中は、窓の側のショートカットや、つかんで動かす操作をさせない
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK | WM_MOUSEWHEEL | WM_CONTEXTMENU
+        | WM_KEYDOWN | WM_KEYUP | WM_CHAR | WM_DEADCHAR | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR => zero,
+        WM_SYSCOMMAND if wp.0 & 0xfff0 == SC_KEYMENU as usize => zero,
+        _ => None,
+    }
+}
+fn device(usage: u16, flags: RAWINPUTDEVICE_FLAGS, w: HWND) -> RAWINPUTDEVICE { RAWINPUTDEVICE { usUsagePage: 1, usUsage: usage, dwFlags: flags, hwndTarget: w } }
+/// 矢印が窓の外へ出て、ほかの物を押さないようにする
+fn clip(w: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        if GetClientRect(w, &mut r).is_err() { return; }
+        let mut p = POINT { x: r.right / 2, y: r.bottom / 2 };
+        let _ = ClientToScreen(w, &mut p);
+        let to = RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 };
+        // かけ直すと矢印が動いたことになる環境があるので、外れていた時だけにする
+        let mut now = RECT::default();
+        if GetClipCursor(&mut now).is_ok() && now == to { return; }
+        let _ = ClipCursor(Some(&to));
+    }
+}
+fn start(w: HWND) {
+    unsafe {
+        let _ = SetForegroundWindow(w);
+        let _ = SetFocus(Some(w));
+        let f = RAWINPUTDEVICE_FLAGS(0); // この窓が前にある間だけ届く
+        if RegisterRawInputDevices(&[device(2, f, w), device(6, f, w)], size_of::<RAWINPUTDEVICE>() as u32).is_err() { tracing::warn!("raw input: {}", Error::from_thread()); return; }
+        let ime = ImmAssociateContext(w, HIMC::default()); // PC の日本語入力に取られないようにする
+        *HELD.lock().unwrap() = Held { buttons: 0, mods: 0, keys: vec![], last: None, rest: (0.0, 0.0), wheel: 0, ime: ime.0 as isize };
+        SetCapture(w);
+        ACTIVE.store(true, Ordering::Relaxed);
+        SetCursor(None);
+        clip(w);
+        SetTimer(Some(w), T_WATCH, 500, None);
+    }
+    tracing::info!("control: start");
+    hint(w, "操作しています（Escで終わる）", 3500);
+}
+pub fn stop(w: HWND) {
+    if !ACTIVE.swap(false, Ordering::Relaxed) { return; }
+    ENDED.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+    // 押したままになるのを防ぐ
+    ble::send(In::Buttons(0));
+    ble::send(In::Keys(keys::board(0, &[])));
+    unsafe {
+        let none = HWND::default();
+        let _ = RegisterRawInputDevices(&[device(2, RIDEV_REMOVE, none), device(6, RIDEV_REMOVE, none)], size_of::<RAWINPUTDEVICE>() as u32);
+        let _ = ClipCursor(None);
+        let _ = ReleaseCapture();
+        let _ = KillTimer(Some(w), T_WATCH);
+        let ime = std::mem::take(&mut HELD.lock().unwrap().ime);
+        if ime != 0 { ImmAssociateContext(w, HIMC(ime as _)); }
+        SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+    }
+    hide(w);
+    tracing::info!("control: stop");
+}
+fn input(w: HWND, h: HRAWINPUT) {
+    let mut r = RAWINPUT::default();
+    let mut n = size_of::<RAWINPUT>() as u32;
+    if unsafe { GetRawInputData(h, RID_INPUT, Some(&mut r as *mut _ as _), &mut n, size_of::<RAWINPUTHEADER>() as u32) } == u32::MAX { return; }
+    if r.header.dwType == RIM_TYPEMOUSE.0 {
+        let m = unsafe { r.data.mouse };
+        let b = unsafe { m.Anonymous.Anonymous };
+        pointer(m.usFlags.0 & 1 != 0, m.lLastX, m.lLastY, b.usButtonFlags as u32, b.usButtonData as i16 as i32);
+    } else if r.header.dwType == RIM_TYPEKEYBOARD.0 {
+        let k = unsafe { r.data.keyboard };
+        if key(k.MakeCode, k.Flags as u32, k.VKey) { stop(w); }
+    }
+}
+fn pointer(absolute: bool, x: i32, y: i32, flags: u32, data: i32) {
+    let mut s = HELD.lock().unwrap();
+    let (dx, dy) = if absolute {
+        // 遠隔操作のソフトなどは、動いた量ではなく画面の中の位置を送ってくる。前との差に直す
+        let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN) as i64, GetSystemMetrics(SM_CYSCREEN) as i64) };
+        let p = ((x as i64 * sw / 65535) as i32, (y as i64 * sh / 65535) as i32);
+        s.last.replace(p).map_or((0, 0), |l| (p.0 - l.0, p.1 - l.1))
+    } else { (x, y) };
+    if dx != 0 || dy != 0 {
+        let (a, b) = (s.rest.0 + dx as f32 * SPEED, s.rest.1 + dy as f32 * SPEED);
+        s.rest = (a.fract(), b.fract());
+        if a.trunc() != 0.0 || b.trunc() != 0.0 { ble::send(In::Move(a.trunc() as i32, b.trunc() as i32)); }
+    }
+    let old = s.buttons;
+    for (down, up, bit) in [(1, 2, 1u8), (4, 8, 2)] { if flags & down != 0 { s.buttons |= bit; } if flags & up != 0 { s.buttons &= !bit; } }
+    if s.buttons != old { ble::send(In::Buttons(s.buttons)); }
+    // まん中のボタンは、ホーム画面に戻る（Command + H）
+    if flags & 0x10 != 0 { tap(&s, keys::CMD, keys::KEY_H); }
+    if flags & 0x400 != 0 {
+        s.wheel += data;
+        let n = s.wheel / 120;
+        s.wheel -= n * 120;
+        if n != 0 { ble::send(In::Wheel(n)); }
+    }
+}
+fn tap(s: &Held, mods: u8, k: u8) {
+    ble::send(In::Keys(keys::board(mods, &[k])));
+    ble::send(In::Keys(keys::board(s.mods, &s.keys)));
+}
+/// true なら、操作を終わる
+fn key(code: u16, flags: u32, vk: u16) -> bool {
+    let (up, e0) = (flags & 1 != 0, flags & 2 != 0);
+    if flags & 4 != 0 { return false; }
+    if code == 1 && !e0 { return !up; } // Esc
+    let mut s = HELD.lock().unwrap();
+    match keys::key(code, e0, vk) {
+        Key::Mod(b) => { let o = s.mods; if up { s.mods &= !b } else { s.mods |= b } if s.mods == o { return false; } }
+        Key::Plain(k) => {
+            let has = s.keys.contains(&k);
+            if up == !has { return false; } // 押したままの間、同じ信号が何度も来る
+            if up { s.keys.retain(|x| *x != k) } else { s.keys.push(k) }
+        }
+        Key::Lang => { if !up { tap(&s, keys::CTRL, keys::SPACE); } return false; }
+        Key::None => return false,
+    }
+    ble::send(In::Keys(keys::board(s.mods, &s.keys)));
+    false
+}
+
+// ---- 窓の上に少しの間だけ出す、短い説明 ----
+fn hint(w: HWND, s: &'static str, ms: u32) {
+    *TEXT.lock().unwrap() = s;
+    unsafe {
+        let mut h = HWND(HINT.load(Ordering::Relaxed) as _);
+        if h.is_invalid() || !IsWindow(Some(h)).as_bool() {
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(hint_proc), lpszClassName: w!("PhoneScreenHint"), ..Default::default() });
+            let Ok(x) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, w!("PhoneScreenHint"), w!(""), WS_POPUP, 0, 0, 10, 10, Some(w), None, None, None) else { return };
+            h = x;
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 235, LWA_ALPHA);
+            let round = DWMWCP_ROUND.0;
+            let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+            HINT.store(h.0 as isize, Ordering::Relaxed);
+        }
+        let k = GetDpiForWindow(w).max(96) as i32;
+        let dc = GetDC(Some(h));
+        let f = font(k);
+        let old = SelectObject(dc, f.into());
+        let mut z = SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &s.encode_utf16().collect::<Vec<_>>(), &mut z);
+        SelectObject(dc, old);
+        let _ = DeleteObject(f.into());
+        ReleaseDC(Some(h), dc);
+        let mut r = RECT::default();
+        let _ = GetClientRect(w, &mut r);
+        let (hw, hh) = (z.cx + 32 * k / 96, 38 * k / 96);
+        let mut p = POINT { x: (r.right - hw) / 2, y: 18 * k / 96 };
+        let _ = ClientToScreen(w, &mut p);
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), p.x, p.y, hw, hh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = InvalidateRect(Some(h), None, true);
+        SetTimer(Some(w), T_HINT, ms, None);
+    }
+}
+fn hide(w: HWND) { unsafe { let _ = KillTimer(Some(w), T_HINT); let h = HWND(HINT.load(Ordering::Relaxed) as _); if !h.is_invalid() { let _ = ShowWindow(h, SW_HIDE); } } }
+unsafe fn font(k: i32) -> HFONT { unsafe { CreateFontW(-14 * k / 96, 0, 0, 0, 700, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Yu Gothic UI")) } }
+unsafe extern "system" fn hint_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if m != WM_PAINT { return DefWindowProcW(w, m, wp, lp); }
+        let mut ps = PAINTSTRUCT::default();
+        let dc = BeginPaint(w, &mut ps);
+        let mut r = RECT::default();
+        let _ = GetClientRect(w, &mut r);
+        let b = CreateSolidBrush(COLORREF(0x231C1C));
+        FillRect(dc, &r, b);
+        let _ = DeleteObject(b.into());
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0xF8F5F5));
+        let f = font(GetDpiForWindow(w).max(96) as i32);
+        let old = SelectObject(dc, f.into());
+        let mut v: Vec<u16> = TEXT.lock().unwrap().encode_utf16().collect();
+        DrawTextW(dc, &mut v, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, old);
+        let _ = DeleteObject(f.into());
+        let _ = EndPaint(w, &ps);
+        LRESULT(0)
+    }
+}

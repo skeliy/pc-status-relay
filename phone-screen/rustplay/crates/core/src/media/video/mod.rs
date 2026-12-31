@@ -14,7 +14,7 @@ mod presenter;
 
 pub use decoder::H264Decoder;
 pub use encoder::*;
-pub use presenter::{OverlayTexts, Presenter, PresenterOptions, Scaling};
+pub use presenter::{OverlayTexts, Presenter, PresenterOptions, Scaling, WindowHook, set_window_hook};
 
 pub struct DecodedFrame {
     pub texture: ID3D11Texture2D,

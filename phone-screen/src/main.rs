@@ -3,8 +3,12 @@
 //! 受け取る部分は RustPlay（GPL-3.0、rustplay/ の中）。ここでは、その受信だけを、安全側の設定に固定して使う:
 //!  - 初めてつなぐ機器には、画面に出した4桁の番号を必ず入れてもらう（同じネットワークの他人が映せないように）
 //!  - 動画のアドレスや写真を受け取る機能は使わない。インターネットには出ない
-//!  - PC を操作する機能も、iPhone を操作する機能もない。映すだけ
+//!  - iPhone からこの PC を操作する機能はない
+//!  - PC から iPhone を操作する機能（ble.rs、control.rs）は、本人がスイッチを入れた時だけ動く
 #![windows_subsystem = "windows"]
+mod ble;
+mod control;
+mod keys;
 use rustplay_rx::{KeepWindow, MirrorTexts, PinConfig, Receiver, ReceiverConfig, RxEvent, WindowOptions};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -22,6 +26,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// skeliy's tools から聞かれる今の様子。返事は STATE の値
 const WM_ASK: u32 = WM_APP + 40;
 const WM_PIN: u32 = WM_APP + 41;
+/// PC から操作する機能の、入切（wParam = 1 / 0）と、今の様子（返事は ble の値）
+const WM_CONTROL: u32 = WM_APP + 42;
+const WM_CONTROL_ASK: u32 = WM_APP + 43;
 /// 0=準備中 1=待っている 2=映している 3=始められなかった
 static STATE: AtomicU32 = AtomicU32::new(0);
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -39,6 +46,16 @@ fn say(s: &str) {
         let Ok(w) = FindWindowW(w!("SkeliysToolsMain"), None) else { return };
         let d = COPYDATASTRUCT { dwData: 0x50484f, cbData: s.len() as u32, lpData: s.as_ptr() as _ };
         SendMessageTimeoutW(w, WM_COPYDATA, WPARAM(0), LPARAM(&d as *const _ as isize), SMTO_ABORTIFHUNG, 1000, None);
+    }
+}
+
+/// 操作のスイッチを、次に動かす時まで覚えておく場所（アンインストールすると、フォルダーごと消える）
+fn control_file() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("SkeliysPhoneScreen").join("control") }
+fn control_changed(s: u32) {
+    match s {
+        ble::READY => say("iPhoneとつながりました。映している画面をクリックすると、PCから操作できます。"),
+        ble::NOT_SUPPORTED => say("このPCのBluetoothは、iPhoneの操作に対応していません。映すことはできます。"),
+        _ => {}
     }
 }
 
@@ -84,7 +101,7 @@ fn config(port: u16) -> ReceiverConfig {
         multiple_devices: false,
         app_videos: false,
         app_photos: false,
-        loopback_only: cfg!(feature = "demo"),
+        loopback_only: cfg!(feature = "loopback"),
         pin: PinConfig { required: true, fixed: None },
         ..Default::default()
     }
@@ -172,6 +189,14 @@ unsafe extern "system" fn main_proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
     unsafe {
         match m {
             WM_ASK => return LRESULT(STATE.load(Ordering::Relaxed) as isize),
+            WM_CONTROL_ASK => return LRESULT(ble::state() as isize),
+            WM_CONTROL => {
+                let on = wp.0 != 0;
+                let f = control_file();
+                if on { let _ = std::fs::create_dir_all(f.parent().unwrap()); let _ = std::fs::write(&f, "1"); } else { let _ = std::fs::remove_file(&f); }
+                tracing::info!("control switch {on}");
+                ble::set(on);
+            }
             WM_PIN => {
                 let on = !PIN.lock().unwrap().is_empty();
                 let mut p = HWND(PIN_WND.load(Ordering::Relaxed) as _);
@@ -216,7 +241,7 @@ fn main() {
         let _m = CreateMutexW(None, false, w!("SkeliysTools.PhoneScreen"));
         if GetLastError() == ERROR_ALREADY_EXISTS { return; }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        if let Some(f) = std::env::current_exe().ok().and_then(|p| std::fs::File::create(p.with_file_name("phone-log.txt")).ok()) {
+        if let Some(f) = std::env::current_exe().ok().and_then(|p| { let l = p.with_file_name("phone-log.txt"); let _ = std::fs::rename(&l, p.with_file_name("phone-log-old.txt")); std::fs::File::create(l).ok() }) {
             let l: &'static Log = Box::leak(Box::new(Log(Mutex::new(f))));
             let _ = tracing_subscriber::fmt().with_ansi(false).with_target(false).with_max_level(tracing::Level::DEBUG).with_writer(move || l).try_init();
         }
@@ -227,15 +252,24 @@ fn main() {
         reg(w!("PhoneScreenPin"), pin_proc);
         let Ok(w) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("PhoneScreenMain"), w!("PhoneScreen"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None) else { return };
         MAIN.store(w.0 as isize, Ordering::Relaxed);
+        ble::begin(control_file().is_file(), control_changed);
+        rustplay_core::media::video::set_window_hook(control::hook);
         let th = std::thread::spawn(|| {
             match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
                 Ok(rt) => rt.block_on(serve()),
                 Err(e) => { STATE.store(3, Ordering::Relaxed); tracing::error!("runtime: {e}"); }
             }
         });
+        #[cfg(feature = "demo")]
+        if std::env::args().any(|a| a == "--window") {
+            unsafe extern "system" fn p(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT { control::hook(w, m, wp, lp).unwrap_or_else(|| unsafe { DefWindowProcW(w, m, wp, lp) }) }
+            reg(w!("PhoneScreenDemo"), p);
+            let _ = CreateWindowExW(WINDOW_EX_STYLE(0), w!("PhoneScreenDemo"), w!("demo"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 80, 420, 720, None, None, Some(inst), None);
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 { let _ = TranslateMessage(&m); DispatchMessageW(&m); }
         END.store(true, Ordering::Relaxed);
+        ble::set(false); // Bluetooth の名乗りをやめる
         for _ in 0..40 { if th.is_finished() { break; } std::thread::sleep(Duration::from_millis(100)); }
     }
     std::process::exit(0);
