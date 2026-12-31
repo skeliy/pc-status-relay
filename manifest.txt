@@ -1,12 +1,12 @@
-7da2dd10781ffc8f72635817121e992161ac3829baba5d038f31fea34444c75a4f084695b26c4d9233234dc83141dcfd23327241fdca443d957c522533ceb02d
+9e610f8872890ffbe87a6dd958b165756c4bb88708a42b20889689e6c466e813ddf2bf80fe532f6af0378e177e21e20aa720608069c4b0e674b9ef54f957e40e
 {
- "seq": 4,
+ "seq": 5,
  "tools": {
   "hub": {
-   "v": "6.3.0",
-   "file": "files/hub-6.3.0-954a89b3.bin",
-   "size": 1707008,
-   "sha256": "954a89b3af654c6427494079e491f584a1b14527d7258bfd75ef0b63efda0d33"
+   "v": "6.4.0",
+   "file": "files/hub-6.4.0-70651b26.bin",
+   "size": 1743872,
+   "sha256": "70651b2692598b4ca6c03e7d7cc781ee8864917b8bfb4dbfaad9a62fe3df911f"
   },
   "popout": {
    "v": "1.7.1",
@@ -21,10 +21,10 @@
    "sha256": "62268375ca911bff2db07cfaccef158b17713f2ba608de6f75af5410f9eb1777"
   },
   "phone": {
-   "v": "1.1.0",
-   "file": "files/phone-1.1.0-e3641fd4.bin",
-   "size": 2727424,
-   "sha256": "e3641fd487aa56053097aa0706cb8d64f334c9e2e7ad0a1aeb24d3f000595619"
+   "v": "1.2.0",
+   "file": "files/phone-1.2.0-72b53e99.bin",
+   "size": 2736640,
+   "sha256": "72b53e99c51eaef589db71da2420d5cdbd72f740a7a55f04ab40dfa6f2116271"
   }
  }
 }
