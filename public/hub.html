@@ -96,6 +96,51 @@ h2 .seg{margin-left:auto}
 .legend{display:flex;flex-wrap:wrap;gap:4px 12px;padding:8px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--muted)}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
 .nocal{padding:18px;color:var(--muted);font-size:13px}
+.mode{margin-left:auto}
+/* ガチャ：紙のカレンダーのような月の表。色はゲームごと、キャラは小さな丸いアイコン */
+.g-card{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--bg)}
+.g-now{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px;padding:12px;border-bottom:1px solid var(--line)}
+.g-item{display:flex;align-items:center;gap:10px;min-width:0;padding:8px 10px;border-radius:12px;background:var(--card);border-left:4px solid var(--g)}
+.g-ics{display:flex;flex:none}
+.g-ics .ic+.ic{margin-left:-10px}
+.ic{width:34px;height:34px;border-radius:50%;flex:none;background:var(--chip) center/cover no-repeat;border:2px solid var(--card);display:grid;place-items:center;font-size:13px;font-weight:700;color:#fff;overflow:hidden}
+.ic img{width:100%;height:100%;object-fit:cover;display:block}
+.ic.mark{background:var(--g)}
+.g-txt{min-width:0;flex:1}
+.g-txt b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g-txt span{display:block;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g-left{flex:none;font-size:12px;font-weight:700;color:var(--muted);white-space:nowrap}
+.g-left.soon{color:var(--nowline)}
+.g-none{padding:14px;color:var(--muted);font-size:13px;grid-column:1/-1}
+.g-month{padding:14px 12px 10px}
+.g-mhead{display:flex;align-items:baseline;gap:10px;margin:0 4px 10px}
+.g-mhead .mn{font-size:34px;font-weight:700;line-height:1;letter-spacing:-.02em}
+.g-mhead .yr{font-size:13px;color:var(--muted);font-weight:500}
+.g-mhead .sp{flex:1}
+.g-mhead .arrow{width:32px;height:32px;border-radius:50%;font-size:18px;color:var(--muted)}
+.g-mhead .arrow:hover{background:var(--chip)}
+.g-mhead .today{border:1px solid var(--line);border-radius:6px;padding:4px 10px;font-size:13px}
+.g-dow{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));font-size:11px;font-weight:700;color:var(--muted);text-align:center;padding-bottom:6px;border-bottom:2px solid var(--ink)}
+.g-dow .sun,.g-day.sun .n{color:#d93025} .g-dow .sat,.g-day.sat .n{color:#1a73e8}
+.g-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-auto-rows:auto;border-bottom:1px solid var(--line);position:relative;min-height:74px;padding-bottom:6px}
+.g-day{grid-row:1/-1;border-right:1px solid var(--line);min-height:74px}
+.g-day:nth-child(7){border-right:0}
+.g-day .n{display:inline-grid;place-items:center;min-width:24px;height:24px;margin:4px;font-size:12.5px;font-weight:700;border-radius:12px}
+.g-day.out .n{opacity:.35}
+.g-day.today .n{background:var(--accent);color:var(--on-accent)!important}
+.g-bar{position:relative;z-index:1;margin:2px 3px;height:21px;border-radius:6px;background:color-mix(in srgb,var(--g) 18%,var(--bg));border-left:3px solid var(--g);display:flex;align-items:center;gap:4px;padding:0 6px 0 3px;font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;min-width:0}
+.g-bar.cont{border-left-color:transparent;border-top-left-radius:0;border-bottom-left-radius:0}
+.g-bar.cut{border-top-right-radius:0;border-bottom-right-radius:0}
+.g-bar .ic{width:18px;height:18px;border-width:1px;font-size:9px}
+.g-bar .ic+.ic{margin-left:-7px}
+.g-bar em{font-style:normal;overflow:hidden;text-overflow:ellipsis}
+.g-filter{display:flex;gap:6px;flex-wrap:wrap;padding:10px 12px;border-top:1px solid var(--line)}
+.g-filter button{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 10px 3px 4px;font-size:12px;color:var(--muted)}
+.g-filter button .ic{width:20px;height:20px;border-width:0;font-size:10px}
+.g-filter button[aria-pressed="true"]{color:var(--ink);border-color:var(--g);background:color-mix(in srgb,var(--g) 12%,transparent)}
+.g-filter button[aria-pressed="false"] .ic{filter:grayscale(1);opacity:.5}
+.g-upd{margin-left:auto;font-size:11px;color:var(--muted);align-self:center}
+@media(max-width:560px){ .g-week,.g-day{min-height:60px} .g-bar{height:20px;font-size:10.5px;padding-right:3px} .g-bar em{display:none} .g-bar .ic+.ic{display:none} .g-mhead .mn{font-size:28px} }
 
 /* 予定の変更のお願い(とろ の予定の横のペン) */
 .pen{position:relative;width:32px;height:32px;border-radius:50%;display:inline-grid;place-items:center;color:var(--muted);border:1px solid var(--line)}
@@ -190,8 +235,24 @@ h2 .seg{margin-left:auto}
 
   <h2><span id="calTitle">予定</span>
     <button type="button" class="pen" id="pen" hidden aria-label="予定の変更を送る" title="予定の変更を送る"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span class="badge" id="penBadge" hidden></span></button>
+    <span class="seg mode" role="group" aria-label="表示">
+      <button type="button" data-mode="plan">予定</button>
+      <button type="button" data-mode="gacha">ガチャ</button>
+    </span>
   </h2>
-  <div class="cal">
+  <div class="g-card" id="gachaView" hidden>
+    <div class="g-now" id="gNow"></div>
+    <div class="g-month">
+      <div class="g-mhead"><span class="mn" id="gMon"></span><span class="yr" id="gYear"></span><span class="sp"></span>
+        <button type="button" class="today" id="gToday">今月</button>
+        <button type="button" class="arrow" id="gPrev" aria-label="前の月">‹</button>
+        <button type="button" class="arrow" id="gNext" aria-label="次の月">›</button></div>
+      <div class="g-dow"><span class="sun">日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span class="sat">土</span></div>
+      <div id="gGrid"></div>
+    </div>
+    <div class="g-filter" id="gFilter"></div>
+  </div>
+  <div class="cal" id="planView">
     <div class="bar">
       <button type="button" class="today" id="goToday">今日</button>
       <button type="button" class="arrow" id="prev" aria-label="前へ">‹</button>
@@ -369,8 +430,8 @@ function dayView(ds){
 }
 function renderCal(){
   document.querySelectorAll('[data-n]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.n===n)));
-  $('calTitle').textContent = (NAME[who] || who) + ' の予定';
-  $('pen').hidden = !REQ_PEOPLE.includes(who);
+  $('calTitle').textContent = mode==='gacha' ? 'ガチャ' : (NAME[who] || who) + ' の予定';
+  $('pen').hidden = mode==='gacha' || !REQ_PEOPLE.includes(who);
   if (!P[who]) {
     $('range').textContent = '';
     $('calBody').innerHTML = '<div class="nocal">'+(sched ? 'この人の予定表はありません。' : '予定表はまだ届いていません（skeliy の PC から数分で届きます）。')+'</div>';
@@ -581,7 +642,69 @@ $('sheet').addEventListener('click', (e) => { if (e.target === $('sheet')) close
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet(); });
 $('reqSend').onclick = () => sendReq($('reqText').value, null, $('reqSend'), $('reqMsg'), () => { $('reqText').value = ''; pending = []; renderAttach(); }, pending.map((p) => p.url));
 
-document.querySelectorAll('[data-tz]').forEach((b) => b.onclick = () => { tz = b.dataset.tz; store.set('hub-tz', tz); start = null; renderAll(); scrollToNow(); });
+/* ---------- ガチャ ---------- */
+// データは Claude のスケジュールタスクが1日1回調べて送る(/api/gacha)。星5(最高レア)のキャラだけ
+let mode = store.get('hub-mode') === 'gacha' ? 'gacha' : 'plan';
+let gacha = null, gMonth = null;
+let gOff = []; try { gOff = JSON.parse(store.get('hub-gacha-off') || '[]'); } catch (e) {}
+const gGame = (id) => (gacha && gacha.games || []).find((g) => g.id === id) || { id, name: id, short: id, mark: '?', color: '#888' };
+const gIcon = (c, g) => c && c.icon ? '<span class="ic" style="--g:'+esc(g.color)+'"><img src="'+esc(c.icon)+'" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add(\'mark\');this.parentNode.textContent=\''+esc(g.mark)+'\'"></span>' : '<span class="ic mark" style="--g:'+esc(g.color)+'">'+esc(g.mark)+'</span>';
+const gNames = (b) => b.chars.length ? b.chars.map((c) => c.name).join('・') : b.title;
+function gLeft(end){ const d = (end - Date.now()) / 864e5; if (d < 1) { const h = Math.max(1, Math.round(d * 24)); return ['あと'+h+'時間', true]; } return ['あと'+Math.ceil(d)+'日', d <= 3]; }
+function renderMode(){
+  document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  $('gachaView').hidden = mode !== 'gacha'; $('planView').hidden = mode === 'gacha';
+  renderCal(); if (mode === 'gacha') renderGacha();
+}
+function renderGacha(){
+  if (mode !== 'gacha') return;
+  if (!gacha) { $('gNow').innerHTML = '<div class="g-none">読み込み中…</div>'; $('gGrid').innerHTML = ''; $('gFilter').innerHTML = ''; return; }
+  const games = gacha.games || [], on = (id) => !gOff.includes(id), t = Date.now();
+  // 同じゲームで期間が同じガチャ(原神の2つのキャラなど)は1本にまとめる
+  const order = (id) => games.findIndex((g) => g.id === id);
+  const list = [];
+  (gacha.banners || []).filter((b) => on(b.game)).forEach((b) => { const o = list.find((x) => x.game === b.game && x.start === b.start && x.end === b.end);
+    if (o) { o.chars = o.chars.concat(b.chars); if (!b.chars.length) o.title += '・' + b.title; } else list.push({ ...b, chars: b.chars.slice() }); });
+  // いま開催中
+  const cur = list.filter((b) => b.start <= t && t < b.end).sort((a, b) => a.end - b.end);
+  $('gNow').innerHTML = cur.length ? cur.map((b) => { const g = gGame(b.game), [l, soon] = gLeft(b.end), E = absToLocal(tz, b.end);
+    return '<div class="g-item" style="--g:'+esc(g.color)+'"><span class="g-ics">'+(b.chars.length ? b.chars.slice(0, 3).map((c) => gIcon(c, g)).join('') : gIcon(null, g))+'</span>'+
+      '<span class="g-txt"><b>'+esc(gNames(b))+'</b><span>'+esc(g.short)+' ・ '+esc(md(E.date))+' '+esc(hm(E.min))+'まで</span></span><span class="g-left'+(soon ? ' soon' : '')+'">'+l+'</span></div>'; }).join('')
+    : '<div class="g-none">'+(games.some((g) => on(g.id)) ? '開催中のガチャはありません。' : '下でゲームを選ぶと表示されます。')+'</div>';
+  // 月の表（日曜はじまり）
+  const today = absToLocal(tz, t).date;
+  if (!gMonth) gMonth = today.slice(0, 7);
+  const [y, m] = gMonth.split('-').map(Number);
+  $('gMon').textContent = m + '月'; $('gYear').textContent = y + '年';
+  const first = gMonth + '-01';
+  let d = addDays(first, -new Date(Date.UTC(y, m - 1, 1)).getUTCDay());
+  const dayIdx = (ms) => { const L = absToLocal(tz, ms); return L.date; };
+  let html = '';
+  for (let w = 0; w < 6; w++) {
+    const days = [...Array(7)].map((_, i) => addDays(d, i)); const ws = days[0], we = days[6];
+    if (w > 0 && ws.slice(0, 7) !== gMonth) break;
+    const segs = list.map((b) => { const s = dayIdx(b.start), e = dayIdx(b.end - 1); if (e < ws || s > we) return null;
+      const a = s < ws ? 0 : days.indexOf(s), z = e > we ? 6 : days.indexOf(e); return { b, a, z, cont: s < ws, cut: e > we }; }).filter(Boolean).sort((p, q) => order(p.b.game) - order(q.b.game) || p.a - q.a);
+    const lanes = [];
+    segs.forEach((x) => { let i = lanes.findIndex((L) => L.every((o) => o.z < x.a || o.a > x.z)); if (i < 0) { i = lanes.length; lanes.push([]); } lanes[i].push(x); x.lane = i; });
+    html += '<div class="g-week" style="grid-template-rows:32px repeat('+Math.max(1, lanes.length)+',auto)">' + days.map((x, i) => '<div class="g-day'+(i===0?' sun':i===6?' sat':'')+(x.slice(0,7)!==gMonth?' out':'')+(x===today?' today':'')+'" style="grid-column:'+(i+1)+'"><span class="n">'+(+x.slice(8))+'</span></div>').join('') +
+      segs.map((x) => { const g = gGame(x.b.game);
+        return '<div class="g-bar'+(x.cont?' cont':'')+(x.cut?' cut':'')+'" style="--g:'+esc(g.color)+';grid-column:'+(x.a+1)+' / '+(x.z+2)+';grid-row:'+(x.lane+2)+'" title="'+esc(g.name+'：'+gNames(x.b))+'">'+
+          (x.b.chars.length ? x.b.chars.slice(0, 3).map((c) => gIcon(c, g)).join('') : gIcon(null, g))+'<em>'+esc(gNames(x.b))+'</em></div>'; }).join('') + '</div>';
+    d = addDays(d, 7);
+  }
+  $('gGrid').innerHTML = html;
+  $('gFilter').innerHTML = games.map((g) => '<button type="button" data-g="'+esc(g.id)+'" aria-pressed="'+on(g.id)+'" style="--g:'+esc(g.color)+'"><span class="ic mark" style="--g:'+esc(g.color)+'">'+esc(g.mark)+'</span>'+esc(g.short)+'</button>').join('') +
+    (gacha.updatedAt ? '<span class="g-upd">'+esc(md(absToLocal(tz, gacha.updatedAt).date))+' に確認</span>' : '');
+  document.querySelectorAll('[data-g]').forEach((b) => b.onclick = () => { const id = b.dataset.g; gOff = gOff.includes(id) ? gOff.filter((x) => x !== id) : gOff.concat(id); store.set('hub-gacha-off', JSON.stringify(gOff)); renderGacha(); });
+}
+async function pollGacha(){ try { gacha = await get('/api/gacha'); renderGacha(); } catch (e) {} }
+document.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => { mode = b.dataset.mode; store.set('hub-mode', mode); renderMode(); if (mode === 'gacha' && !gacha) pollGacha(); });
+$('gToday').onclick = () => { gMonth = null; renderGacha(); };
+$('gPrev').onclick = () => { const [y, m] = (gMonth || absToLocal(tz, Date.now()).date.slice(0, 7)).split('-').map(Number); gMonth = m === 1 ? (y - 1) + '-12' : y + '-' + String(m - 1).padStart(2, '0'); renderGacha(); };
+$('gNext').onclick = () => { const [y, m] = (gMonth || absToLocal(tz, Date.now()).date.slice(0, 7)).split('-').map(Number); gMonth = m === 12 ? (y + 1) + '-01' : y + '-' + String(m + 1).padStart(2, '0'); renderGacha(); };
+
+document.querySelectorAll('[data-tz]').forEach((b) => b.onclick = () => { tz = b.dataset.tz; store.set('hub-tz', tz); start = null; renderAll(); renderGacha(); scrollToNow(); });
 document.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => { n = +b.dataset.n; store.set('hub-n', n); start = null; renderCal(); });
 document.querySelectorAll('[data-w]').forEach((b) => b.onclick = () => { wsel = b.dataset.w; renderWeek(); });
 $('goToday').onclick = () => { start = null; renderCal(); scrollToNow(); };
@@ -590,6 +713,8 @@ $('next').onclick = () => { if (!start) return; start = addDays(start, n); rende
 
 window.__hub = { appName, cleanTitle };
 renderAll();
+renderMode();
+if (mode === 'gacha') pollGacha();
 Promise.all([pollStatus(), pollWeek(), pollSched()]).then(() => { renderAll(); scrollToNow(); });
 // 見えていない間は取りに行かない(サーバーの通信量を減らすため)。戻ってきたらすぐ取り直す
 const seen = (f) => () => { if (!document.hidden) f(); };
@@ -599,7 +724,8 @@ setInterval(seen(pollSched), 300000);
 pollReqs();
 setInterval(seen(pollReqs), 60000);
 document.addEventListener('visibilitychange', seen(() => { pollStatus(); pollWeek(); pollSched(); pollReqs(); }));
-setInterval(() => { renderNow(); renderCal(); }, 60000);
+setInterval(() => { renderNow(); renderCal(); renderGacha(); }, 60000);
+setInterval(seen(() => { if (mode === 'gacha') pollGacha(); }), 1800000);
 })();
 </script>
 </body>

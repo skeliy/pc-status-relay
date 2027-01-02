@@ -56,6 +56,7 @@ const rooms = require('./rooms');
 const companions = require('./companions');
 const backup = require('./backup');
 const schedreq = require('./schedreq');
+const gacha = require('./gacha');
 const recap = require('./recap');
 // 配ったアプリ(おともカーソル、PopOut)の自動更新
 const appUpdates = require('./app_updates');
@@ -832,6 +833,10 @@ const server = http.createServer((req, res) => {
   // 曲の共有の「部屋」と、Discord から来た人用の参加ページ(rooms.js)
   const sendFile = (r, name) =>
     fs.readFile(path.join(__dirname, 'public', name), 'utf8', (err, html) => (err ? sendPlain(r, 500, 'not found') : sendHtml(r, 200, html)));
+  // ガチャの予定と、skeliy's tools に出す短いまとめ(gacha.js)
+  if (gacha.handle(req, res, parsedUrl, { sendJson, readJsonBody, isViewAuthorized, isWriteAuthorized, isClaude: schedreq.isClaude, getStatus: buildStatusSnapshot, getSchedule: () => schedreq.mergeSchedule(scheduleData) })) {
+    return;
+  }
   // 予定の変更のお願い(ハブのペン)と、Claude からの返事(schedreq.js)
   if (schedreq.handle(req, res, parsedUrl, { sendJson, readJsonBody, isViewAuthorized, getSchedule: () => ({ schedule: scheduleData, updatedAt: scheduleAt || null }) })) {
     return;

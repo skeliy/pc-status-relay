@@ -6,6 +6,7 @@
 //   - 部屋ごとの「前に一緒に聴いたことのある人」の記録と、最後のホストの名前
 //   - Listen Together アプリを入れた人の一覧(名前、だれなのかの割り当て、いつ入れたか)
 //   - 予定の変更のお願い(ハブのペン)と、Claude が直した予定表(schedreq.js)
+//   - ガチャの予定(gacha.js)
 //   - 月ごとの再生記録(recap.js)。元は PC のブリッジにあるが、ブリッジが止まっている時のために預ける
 //  暗号の鍵は OWNER_TOKEN から作るので、控えのファイルを見ても中身は読めない。
 //  OWNER_TOKEN が設定されていない時は、この仕組みは使わない。
@@ -19,6 +20,7 @@ const zlib = require('zlib');
 const rooms = require('./rooms');
 const companions = require('./companions');
 const schedreq = require('./schedreq');
+const gacha = require('./gacha');
 const recap = require('./recap');
 
 const OWNER_TOKEN = process.env.OWNER_TOKEN || '';
@@ -55,13 +57,13 @@ function open(blob) {
 }
 
 function current() {
-  return { v: 1, at: Date.now(), rooms: rooms.snapshot(), companions: companions.snapshot(), schedreq: schedreq.snapshot(), recap: recap.snapshot() };
+  return { v: 1, at: Date.now(), rooms: rooms.snapshot(), companions: companions.snapshot(), schedreq: schedreq.snapshot(), recap: recap.snapshot(), gacha: gacha.snapshot() };
 }
 
 // 大事な記録(部屋、アプリを入れた人、予定のお願い)が変わったかを見分ける印。
 // 再生記録(recap)は元が PC のブリッジにあり、しょっちゅう変わるので数えない
 function markOf(obj) {
-  const text = JSON.stringify([obj.rooms, obj.companions, obj.schedreq], (k, v) => (VOLATILE.has(k) && typeof v === 'number' ? undefined : v));
+  const text = JSON.stringify([obj.rooms, obj.companions, obj.schedreq, obj.gacha && obj.gacha.updatedAt], (k, v) => (VOLATILE.has(k) && typeof v === 'number' ? undefined : v));
   return crypto.createHash('sha256').update(text).digest('base64url');
 }
 
@@ -94,6 +96,7 @@ function restore(blob) {
   rooms.restore(data && data.rooms);
   const n = companions.restore(data && data.companions);
   schedreq.restore(data && data.schedreq);
+  gacha.restore(data && data.gacha);
   recap.restore(data && data.recap);
   restored = true;
   restoredAt = Date.now();

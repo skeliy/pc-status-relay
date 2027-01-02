@@ -244,4 +244,4 @@ function handle(req, res, url, h) {
   return true;
 }
 
-module.exports = { handle, mergeSchedule, snapshot, restore, _test: { create, update, isClaude, reset: () => { requests = []; Object.keys(personData).forEach((k) => delete personData[k]); personAt = {}; } } };
+module.exports = { handle, mergeSchedule, snapshot, restore, isClaude, _test: { create, update, isClaude, reset: () => { requests = []; Object.keys(personData).forEach((k) => delete personData[k]); personAt = {}; } } };
