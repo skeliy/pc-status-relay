@@ -1,8 +1,8 @@
 {
-  "version": 60500,
+  "version": 60700,
   "files": {
-    "otomo": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-otomo-60500.bin",
-    "popout": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-popout-60500.bin",
-    "steamotoku": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-steamotoku-60500.bin"
+    "otomo": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-otomo-60700.bin",
+    "popout": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-popout-60700.bin",
+    "steamotoku": "https://raw.githubusercontent.com/skeliy/pc-status-relay/release/files/from-steamotoku-60700.bin"
   }
 }
